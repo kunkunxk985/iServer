@@ -21,7 +21,8 @@ ISERVER_CI_RELEASE=1 ISERVER_SIGNING_IDENTITY=- ISERVER_APP_OUTPUT="$app" \
   bash scripts/package-app.sh
 cmp packaging/Info.plist "$app/Contents/Info.plist"
 codesign --verify --deep --strict "$app"
-lipo -verify_arch arm64 "$app/Contents/MacOS/iServer"
+# Xcode 26 treats all arguments after -verify_arch as architecture names.
+lipo "$app/Contents/MacOS/iServer" -verify_arch arm64
 bash scripts/verify-credential-bridge.sh "$app/Contents/Resources/BandwagonCredentialBridge"
 bash scripts/package-dmg.sh "$app" "$out/$name"
 hdiutil verify "$out/$name"
