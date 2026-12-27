@@ -27,7 +27,7 @@ enum BandwagonVerification: String, Equatable {
 /// Only the form state travels back from WebKit. The code is never part of a
 /// published state, model, diagnostic record or persisted connection.
 enum BandwagonCodeStatus: Equatable {
-    case waiting, available, checking, invalid, expired, webpage
+    case waiting, available, checking, invalid, expired, webpage, review
 
     var acceptsInput: Bool { self == .available || self == .invalid }
 }
@@ -41,7 +41,7 @@ enum BandwagonLoginPage: Equatable {
     case services(exportAvailable: Bool, hasRows: Bool)
     case unknown
 
-    init(_ flags: [String: Any]) {
+    init(_ flags: [String: Any], returnedFromCode: Bool = false) {
         func flag(_ key: String) -> Bool { flags[key] as? Bool == true }
         if flag("email") {
             self = .verification(.email)
@@ -53,7 +53,7 @@ enum BandwagonLoginPage: Equatable {
             self = .verification(.security)
         } else if flag("services") {
             self = .services(exportAvailable: flag("exportAvailable"), hasRows: flag("hasRows"))
-        } else if flag("account") {
+        } else if flag("account") || (returnedFromCode && flag("clientHome")) {
             self = .account
         } else {
             self = .unknown
@@ -82,7 +82,8 @@ enum BandwagonLoginDocument {
     const dashboardHeading = /welcome back|your active products|my (?:products|services)|account overview|client area home|账户概览/i.test(heading);
     const listHeading = /manage services|my (?:products|services)|我的服务/i.test(heading);
     const codeFields = inputs.filter(el => el !== pass && el !== user
-        && /^(text|tel|number|password)$/i.test(el.type));
+        && /^(text|tel|number|password)$/i.test(el.type)
+        && !el.closest('[role="search"]') && !/^(q|query|search|keyword|domain|postcode|zip)$/i.test(el.name));
     const namedCode = codeFields.some(el => {
         const name = [el.id, el.name, el.autocomplete, el.placeholder, el.getAttribute('aria-label')].join(' ');
         return /one-time-code|(?:^|[^a-z])(key|code|pin|token)(?:[^a-z]|$)|otp|2fa|twofa|security.?code|device.?(challenge|code|verif)|verif(y|ication)|email.?code|auth.?code|验证码/i.test(name)
@@ -93,12 +94,9 @@ enum BandwagonLoginDocument {
     const title = heading + ' ' + document.title;
     const headingChallenge = emailText.test(heading) || codeText.test(heading);
     const prompt = emailText.test(body) || codeText.test(body);
-    const challenge = headingChallenge || (!login && !dashboardHeading && !listHeading && (emailText.test(document.title) || codeText.test(document.title)))
+    const challengeHint = headingChallenge || (!login && !dashboardHeading && !listHeading && (emailText.test(document.title) || codeText.test(document.title)))
         || (codeFields.length > 0 && (namedCode || prompt) && !captcha)
         || (namedCode && prompt) || (!login && emailText.test(body) && codeText.test(body));
-    const email = challenge && (emailText.test(title + ' ' + body)
-        || /e-?mail|邮箱|邮件/i.test(body) || codeFields.some(el => /email/i.test(el.name)));
-    const twoFactor = challenge && !email;
     const links = visible('a[href]');
     const logout = links.some(el => /\/logout(?:\.php)?(?:[/?#]|$)/i.test(el.href) || /^log\s*out$/i.test(el.innerText.trim()));
     const path = location.pathname;
@@ -113,11 +111,31 @@ enum BandwagonLoginDocument {
     });
     const services = onList && (!!exportControl || (/manage services|my (?:products|services)|我的服务/i.test(title)
         && (hasRows || logout || /back to client area/i.test(body))));
-    const servicesLink = links.some(el => /\/services\/?$/.test(el.pathname) || /action=products/.test(el.search));
-    // Logout and My Services are also present in the navigation bar while
-    // a verification form is being built or its submission is in flight.
+    // The classic client area puts Services inside a collapsed menu. Its
+    // personalized header can also be present *before* device verification.
+    const internalLinks = Array.from(document.querySelectorAll('a[href]')).filter(el => el.origin === location.origin);
+    const servicesLink = internalLinks.some(el => /\/services\/?$/i.test(el.pathname)
+        || /[?&]action=products(?:&|$)/i.test(el.search));
     const accountPanel = visible('.client-home-panels, .client-home-cards, .tiles .tile, .clientarea-home').length > 0;
-    const account = !onList && logout && (dashboardHeading || (servicesLink && accountPanel));
+    const copy = body.replace(/\s+/g, ' ');
+    const welcome = /\bwelcome\s*:\s*\S/i.test(copy);
+    const hello = /\bhello\s*,\s*\S/i.test(copy);
+    const signedInHeader = logout || (welcome && hello && /\blog\s*out\b/i.test(copy));
+    const summary = /\byour (?:details|active products|active services|account summary)|\b(?:unpaid|overdue) invoices|\b(?:recent|active) support tickets|\baccount (?:overview|statistics)|\bquick shortcuts|\b\d+\s+(?:active )?services\b/i.test(copy);
+    const homeRoute = /^\/(?:clientarea(?:\.php)?|index\.php)?\/?$/i.test(path)
+        && !new URL(location.href).searchParams.has('action');
+    const account = !onList && signedInHeader && (dashboardHeading || (servicesLink && accountPanel)
+        || ((hello || welcome) && summary && (homeRoute || servicesLink)));
+    // A sparse legacy landing page is accepted only after a new 2xx document
+    // follows an explicit code submission. The navigation bar alone never suffices.
+    const clientHome = homeRoute && signedInHeader && welcome && hello
+        && (servicesLink || /\bclient area\b/i.test(copy));
+    // A dashboard may advertise 2FA settings; an actual challenge always wins.
+    const challenge = challengeHint && (!account || codeFields.length > 0 || emailText.test(heading)
+        || /(?:enter|type|provide|sent|submit|输入|发送).{0,60}(?:\bcode\b|one.time password|验证码)/i.test(copy));
+    const email = challenge && (emailText.test(title + ' ' + body)
+        || /e-?mail|邮箱|邮件/i.test(body) || codeFields.some(el => /email/i.test(el.name)));
+    const twoFactor = challenge && !email;
     const rejected = /incorrect|invalid|failed|not match|错误|不正确/i.test(alert);
     // Offer a native code field only for an unambiguous, same-origin POST.
     // Leave CAPTCHA, consent requests and unfamiliar forms to the provider.
@@ -148,7 +166,7 @@ enum BandwagonLoginDocument {
     const accepts = acceptsCode();
     const invalidCode = challenge && (rejected || /invalid (?:verification )?code|incorrect (?:verification )?code|code (?:is )?(?:incorrect|invalid)|验证码.{0,5}(?:错误|无效)/i.test(body));
     const expiredCode = challenge && /code (?:has )?expired|expired (?:verification )?code|验证码.{0,5}过期/i.test(body);
-    const flags = { email, twoFactor, captcha, login, rejected, account, services, hasRows, accepts, invalidCode, expiredCode,
+    const flags = { email, twoFactor, captcha, login, rejected, account, clientHome, services, hasRows, accepts, invalidCode, expiredCode,
                     exportAvailable: !!exportControl };
     """#
 

@@ -25,9 +25,9 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
         return false
     }
 
-    private static let officialHosts = ["bandwagonhost.com", "www.bandwagonhost.com", "bwh81.net", "bwh89.net"]
-    private let loginMirrors: [URL]
-    private var mirrorIndex = 0
+    // The origin disclosed by the login form stays fixed throughout an attempt.
+    static let defaultLoginURL = URL(string: "https://bwh81.net/clientarea.php")!
+    let loginURL: URL
     private var credentials: (email: String, password: String)?
     private var services: [BandwagonService] = []
     private var submitted = false
@@ -43,12 +43,8 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
     private var codeSubmittedAt: ContinuousClock.Instant?
     private var codeNavigation: WKNavigation?
 
-    init(loginMirrors: [URL]? = nil) {
-        self.loginMirrors = loginMirrors ?? [
-            URL(string: "https://bandwagonhost.com/clientarea.php")!,
-            URL(string: "https://bwh81.net/clientarea.php")!,
-            URL(string: "https://bwh89.net/clientarea.php")!
-        ]
+    init(loginURL: URL = BandwagonWebAuthCoordinator.defaultLoginURL) {
+        self.loginURL = loginURL
         super.init()
     }
 
@@ -63,7 +59,7 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
             fail("登录参数校验", "请输入搬瓦工注册邮箱与密码。")
             return
         }
-        guard let entry = loginMirrors.first, allows(entry) else {
+        guard allows(loginURL) else {
             fail("登录地址校验", "无法识别搬瓦工登录地址。")
             return
         }
@@ -76,7 +72,7 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
         credentials = (name, secret)
         phase = .authenticating("正在连接搬瓦工…")
         armTimeout()
-        load(entry)
+        load(loginURL)
     }
 
     /// The only native code submission path. Submit once, on an explicit user
@@ -141,7 +137,6 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
         endBrowsing()
         services.removeAll()
         lastDiagnostic = nil
-        mirrorIndex = 0
         submitted = false
         requestedList = false
         requestedLegacyList = false
@@ -213,9 +208,10 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
         guard let host = url.host?.lowercased(), url.user == nil, url.password == nil else { return false }
         if host == "127.0.0.1", url.scheme == "http" {
             // Only an explicitly injected loopback fixture can enable HTTP.
-            return loginMirrors.contains { $0.host == host && $0.scheme == "http" && $0.port == url.port }
+            return loginURL.host == host && loginURL.scheme == "http" && loginURL.port == url.port
         }
-        return url.scheme == "https" && (url.port == nil || url.port == 443) && Self.officialHosts.contains(host)
+        return url.scheme == "https" && (url.port == nil || url.port == 443)
+            && loginURL == Self.defaultLoginURL && host == Self.defaultLoginURL.host
     }
 
     private func load(_ url: URL) {
@@ -297,12 +293,15 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
                     return
                 }
                 guard !Task.isCancelled, self?.webView === view, !view.isLoading else { return }
-                var page = BandwagonLoginPage(flags)
+                let returnedFromCode = self?.codeSubmittedAt != nil && self?.codeNavigation !== navigation
+                    && (200..<300).contains(self?.lastHTTPCode ?? 0)
+                var page = BandwagonLoginPage(flags, returnedFromCode: returnedFromCode)
                 // Hiding a verification overlay can expose the same UI that
                 // was underneath it. That alone never proves authentication.
                 switch page {
                 case .verification:
                     obscuredAccount = flags["account"] as? Bool == true
+                        || (returnedFromCode && flags["clientHome"] as? Bool == true)
                     obscuredServices = flags["services"] as? Bool == true
                 case .account where obscuredAccount, .services where obscuredServices:
                     page = .unknown
@@ -314,12 +313,16 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
                 guard await self?.advance(page, in: view, observations: observations) == true else { return }
                 if case .verification = page {
                     self?.updateCodeStatus(flags, observations: observations)
-                } else if page == .unknown, self?.codeStatus == .available {
-                    self?.codeStatus = .webpage
+                } else if page == .unknown {
+                    if self?.codeStatus == .checking, returnedFromCode, observations >= 6 {
+                        self?.codeStatus = .review
+                    } else if self?.codeStatus == .available {
+                        self?.codeStatus = .webpage
+                    }
                 }
                 if self?.codeStatus == .checking, let started = self?.codeSubmittedAt,
                    ContinuousClock.now - started > .seconds(18) {
-                    self?.codeStatus = .webpage
+                    self?.codeStatus = page == .unknown ? .review : .webpage
                 }
                 // Same-document form submissions and asynchronously inserted challenges
                 // don't produce a navigation callback. Reinspect the DOM without network I/O.
@@ -345,11 +348,6 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
     private func handleFailure(_ view: WKWebView, _ navigation: WKNavigation?, _ error: Error) {
         guard view === webView, navigation === self.navigation else { return }
         if (error as? URLError)?.code == .cancelled { return }
-        if !submitted, !isTimeoutPaused, credentials != nil, mirrorIndex + 1 < loginMirrors.count {
-            mirrorIndex += 1
-            load(loginMirrors[mirrorIndex])
-            return
-        }
         fail("连接官网", "无法连接搬瓦工，请检查网络后重试。", error)
     }
 
@@ -368,10 +366,10 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
             }
             verify(challenge)
             return true
-        case .login(_, true) where submitted:
+        case .login(_, true) where submitted || lastHTTPCode == 403:
             verify(.security)
             return true
-        case .login(true, _) where submitted:
+        case .login(true, _) where submitted && lastHTTPCode != 403:
             fail("官网账号密码校验", "邮箱或密码不正确，请核对后重试。")
             return false
         default:
@@ -381,6 +379,8 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
         if let status = lastHTTPCode, status >= 400 {
             if status == 404, requestedList, !requestedLegacyList {
                 loadLegacyServices(relativeTo: url)
+            } else if status == 403 {
+                failForbidden()
             } else {
                 fail("官网响应", "搬瓦工暂时无法完成请求（HTTP \(status)），请稍后重试。")
             }
@@ -398,7 +398,7 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
         case .account, .services:
             // A navigation bar alone is insufficient. Let the page settle, giving
             // delayed device prompts priority over the surrounding account shell.
-            guard observations >= 2 else { return true }
+            guard observations >= (isTimeoutPaused ? 3 : 2) else { return true }
             credentials = nil
             submitted = true
             if case .account = page {
@@ -439,6 +439,18 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
             return true
         case .verification:
             return true
+        }
+    }
+
+    private func failForbidden() {
+        if requestedList || requestedLegacyList || reviewingExport || route == "/services" {
+            fail("读取主机列表", "官网拒绝读取主机列表（HTTP 403）。请稍后重试或使用「API 密钥」。")
+        } else if isTimeoutPaused {
+            fail("登录验证", "官网拒绝了验证请求（HTTP 403）。请重新登录或使用「API 密钥」。")
+        } else if submitted {
+            fail("提交账号", "官网拒绝了登录请求（HTTP 403）。请稍后重试或使用「API 密钥」。")
+        } else {
+            fail("打开登录页", "登录页拒绝访问（HTTP 403），尚未提交账号和密码。请检查网络或使用「API 密钥」。")
         }
     }
 

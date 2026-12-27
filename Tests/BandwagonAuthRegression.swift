@@ -128,6 +128,10 @@ struct BandwagonAuthRegression {
         require(BandwagonLoginPage(["captcha": true, "account": true]) == .verification(.security), "Captcha first")
         let coordinator = BandwagonWebAuthCoordinator()
         require(coordinator.webView == nil, "No network or browser on startup")
+        require(coordinator.loginURL.absoluteString == "https://bwh81.net/clientarea.php"
+                && coordinator.allows(coordinator.loginURL), "Keep the working 0.1.0 entry point")
+        require(!coordinator.allows(URL(string: "https://bandwagonhost.com/clientarea.php")!),
+                "Do not silently switch credential destinations")
         for address in ["http://bandwagonhost.com", "https://bandwagonhost.com.example.invalid",
                         "https://user@bwh81.net", "http://127.0.0.1:8080", "https://bwh89.net:8443"] {
             require(!coordinator.allows(URL(string: address)!), "Invalid login origin")
@@ -141,14 +145,15 @@ struct BandwagonAuthRegression {
     private static func exerciseWebKit(port: Int) async throws {
         func start(_ scenario: String, password: String = "fixture-password") -> BandwagonWebAuthCoordinator {
             let url = URL(string: "http://127.0.0.1:\(port)/clientarea.php?scenario=\(scenario)")!
-            let coordinator = BandwagonWebAuthCoordinator(loginMirrors: [url])
+            let coordinator = BandwagonWebAuthCoordinator(loginURL: url)
             var input = password
             coordinator.startLogin(email: "tester@example.test", password: &input)
             require(input.isEmpty && !coordinator.isTimeoutPaused, "Clear password and arm timeout at login")
             return coordinator
         }
 
-        for scenario in ["simple", "retry", "totp", "delayed", "spa", "late", "split", "multiple"] {
+        for scenario in ["classic", "classic-header", "classic-note", "classic-wait",
+                         "simple", "retry", "totp", "delayed", "spa", "late", "split", "multiple", "challenge-403"] {
             let auth = start(scenario)
             let expected: BandwagonVerification = scenario == "totp" ? .authenticator : .email
             try await waitFor(scenario, auth) { auth.phase == .verificationRequired(expected) }
@@ -185,6 +190,13 @@ struct BandwagonAuthRegression {
             auth.cancelVerification()
         }
 
+        let unknown = start("unrecognized")
+        try await waitFor("post-code review", unknown) { unknown.codeStatus == .available }
+        try await submitFixture(unknown, valid: true)
+        try await waitFor("unrecognized landing page", unknown) { unknown.codeStatus == .review }
+        require(unknown.isTimeoutPaused && !unknown.codeStatus.acceptsInput, "Keep manual review without asking for another code")
+        unknown.destroySession()
+
         let overlay = start("overlay")
         try await waitFor("visible overlay", overlay) { overlay.codeStatus == .available }
         try await Task.sleep(for: .seconds(2))
@@ -217,6 +229,38 @@ struct BandwagonAuthRegression {
                 auth.destroySession()
             }
         }
+        let humanCheck = start("captcha-403")
+        try await waitFor("403 with a user challenge", humanCheck) {
+            humanCheck.phase == .verificationRequired(.security)
+        }
+        let blank = try await humanCheck.webView?.evaluateJavaScript(
+            "document.querySelector('input[type=password]').value.length === 0"
+        ) as? Bool
+        require(blank == true, "A denied form must never be prefilled")
+        humanCheck.cancelVerification()
+
+        for (scenario, stage, route) in [
+            ("entry-403", "打开登录页", "/clientarea.php"),
+            ("login-form-403", "打开登录页", "/clientarea.php"),
+            ("password-403", "提交账号", "/dologin.php"),
+            ("code-403", "登录验证", "/account"),
+            ("list-403", "读取主机列表", "/services")
+        ] {
+            let auth = start(scenario)
+            if scenario == "code-403" {
+                try await waitFor("enter verification", auth) { auth.codeStatus == .available }
+                try await submitFixture(auth, valid: true)
+            }
+            try await waitFor(scenario, auth, expectingFailure: true) { auth.lastDiagnostic != nil }
+            guard case .failed(let message) = auth.phase, let diagnostic = auth.lastDiagnostic else {
+                fail("Missing 403 error at \(stage)")
+            }
+            require(diagnostic.stage == stage && diagnostic.route == route && diagnostic.httpStatus == "HTTP 403",
+                    "Wrong HTTP failure stage for \(scenario)")
+            require(message.contains("尚未提交") == (stage == "打开登录页"), "Report whether login began")
+            require(auth.webView == nil && !auth.isTimeoutPaused, "A plain 403 must end the attempt")
+        }
+
         for scenario in ["form", "legacy"] {
             try await expectReady(scenario, start(scenario))
         }

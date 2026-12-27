@@ -270,7 +270,7 @@ struct UICompositionRegression {
             app.contains("AppRootView()") &&
             appRoot.contains("ConnectionOnboardingView") &&
             appRoot.contains("LaunchOnboarding.shouldShowWizard") &&
-            onboarding.contains("跳过") &&
+            bwhSheet.contains("稍后设置") &&
             launchOnboarding.contains("BandwagonHasLaunchedBefore") &&
             clients.contains("model.pendingSettingsAction = .xui"),
             "First launch must use a one-time full-screen wizard; Clients must nudge unconfigured panel to Settings"
@@ -288,7 +288,7 @@ struct UICompositionRegression {
         require(
             contentView.contains("accessibilityReduceMotion") && bwhSheet.contains("accessibilityReduceMotion") &&
             xuiSheet.contains("accessibilityReduceMotion") && trafficChart.contains("accessibilityReduceMotion") &&
-            sharedComponents.contains("accessibilityReduceMotion") && onboarding.contains("accessibilityReduceMotion"),
+            sharedComponents.contains("accessibilityReduceMotion"),
             "Custom transitions honor Reduce Motion"
         )
         require(
@@ -310,13 +310,14 @@ struct UICompositionRegression {
             "Credentials retain Roman input, visible glass focus and native secure password controls"
         )
         require(
-            onboarding.contains("BandwagonConnectionSheet(") && onboarding.contains("PanelConnectionFields(") &&
+            onboarding.contains("BandwagonConnectionSheet(onSetupComplete: complete)") &&
+            !onboarding.contains("PanelConnectionFields(") &&
             xuiSheet.contains("PanelConnectionFields(") && bwhSheet.contains("账号登录") &&
             bwhSheet.contains("API 密钥") && bwhSheet.contains("webAuth.cancelVerification()") &&
-            onboarding.contains("step = .bandwagon") && onboarding.contains("onSkip: complete") &&
             onboarding.contains("LaunchOnboarding.markCompleted()") &&
-            onboarding.contains("guard didSave else"),
-            "Setup reuses account and manual entry, supports back/skip and stays open on failed save"
+            bwhSheet.contains("let didSave = await model.saveSettings(candidate)") &&
+            bwhSheet.contains("guard didSave else") && bwhSheet.contains("onSetupComplete()"),
+            "First connection saves before entering the overview, with optional 3X-UI in Settings"
         )
 
         print("PASS native UI composition and integration contracts")

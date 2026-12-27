@@ -17,6 +17,15 @@ LOGIN = """
 </form>
 <footer>My Services | Contact Us</footer>"""
 NAV = '<a href="/logout.php">Logout</a><a href="/services">My Services</a>'
+CLASSIC_NAV = """<div class="header"><span>Welcome: Test Customer</span>
+    <a href="/logout.php">Logout</a> <a href="/networkissues.php">Global status</a></div>
+    <div>Client Area</div>
+    <div class="navbar">Hello, Test Customer!
+        <ul style="display:none"><li><a href="/services">My Services</a></li>
+        <li><a href="/clientarea.php?action=invoices">My Invoices</a></li></ul></div>"""
+CLASSIC_HOME = CLASSIC_NAV + """<div><strong>Your Details</strong></div>
+    <div><a href="/clientarea.php?action=products">1 Services</a></div>
+    <div>0 Unpaid Invoices</div><div>Recent Support Tickets</div>"""
 CSV = """API_KEY,HOSTNAME,IS_TERMINATED,PRIMARY_IP,VEID
 private_TerminatedKeyShouldNeverBePicked1234,"old-box, archived",1,198.51.100.9,1111111
 private_ActiveFixtureKey9876543210abcdef,"us-ca, prod-node",0,203.0.113.88,2468135"""
@@ -83,7 +92,7 @@ class BWHAuthHandler(http.server.BaseHTTPRequestHandler):
             <input type="hidden" name="username" value="tester@example.test" />
             <div style="display:none"><input name="username"><input type="password"></div>
             {code_field}<button type="submit" id="verify-btn">Verify</button>
-          </form></body></html>""", status=422 if invalid else 200)
+          </form></body></html>""", status=422 if invalid else (403 if scenario == "challenge-403" else 200))
 
     def approve(self, path):
         self.send_page("", 302, {"Set-Cookie": "approved=yes; Path=/; HttpOnly", "Location": path})
@@ -93,15 +102,29 @@ class BWHAuthHandler(http.server.BaseHTTPRequestHandler):
         scenario = self.cookie("scenario")
         if url.path == "/clientarea.php" and "action=products" not in url.query:
             if self.cookie("approved") == "yes":
-                self.send_page(NAV + "<h1>Welcome back</h1>")
+                if scenario in ("classic", "multiple"):
+                    self.send_page(CLASSIC_HOME)
+                elif scenario == "classic-header":
+                    self.send_page(CLASSIC_NAV + "<div>Dashboard</div>")
+                elif scenario == "classic-note":
+                    self.send_page(CLASSIC_HOME + """<h3>Two-Factor Authentication</h3>
+                        <p>You can manage email verification and security settings in your profile.</p>
+                        <form role="search"><input name="q" type="text"></form>""")
+                elif scenario == "unrecognized":
+                    self.send_page(NAV + "<p>Unknown landing page</p>")
+                else:
+                    self.send_page(NAV + "<h1>Welcome back</h1>")
                 return
             scenario = urllib.parse.parse_qs(url.query).get("scenario", ["simple"])[0]
             page = LOGIN
-            if scenario == "captcha":
+            if scenario in ("captcha", "captcha-403"):
                 page += '<div class="g-recaptcha">Human check</div>'
             if scenario == "external":
                 page = page.replace("/dologin.php", "https://example.invalid/login")
-            self.send_page(page, headers={"Set-Cookie": f"scenario={scenario}; Path=/; HttpOnly"})
+            if scenario == "entry-403":
+                page = "Forbidden"
+            status = 403 if scenario in ("entry-403", "login-form-403", "captcha-403") else 200
+            self.send_page(page, status, headers={"Set-Cookie": f"scenario={scenario}; Path=/; HttpOnly"})
             return
 
         if url.path not in ("/services", "/services/export-keys", "/clientarea.php"):
@@ -122,6 +145,9 @@ class BWHAuthHandler(http.server.BaseHTTPRequestHandler):
             if scenario == "malformed":
                 csv = "VEID,API_KEY,IS_TERMINATED\n1234567,,unknown"
             self.send_page("<html><body><pre>" + csv + "</pre></body></html>")
+            return
+        if scenario == "list-403" and url.path == "/services":
+            self.send_page("Forbidden", 403)
             return
         if scenario == "legacy" and url.path == "/services":
             self.send_page("Not Found", 404)
@@ -147,7 +173,11 @@ class BWHAuthHandler(http.server.BaseHTTPRequestHandler):
             self.server.logins[(scenario, form.get("password") == ["fixture-password"])] += 1
             if form.get("username") != ["tester@example.test"] or form.get("password") != ["fixture-password"]:
                 self.send_page('<div class="alert-danger">Login Details Incorrect</div>' + LOGIN)
-            elif scenario in ("simple", "retry", "delayed", "totp", "cancel", "multiple", "split", "expired", "consent", "external-code"):
+            elif scenario == "password-403":
+                self.send_page("Forbidden", 403)
+            elif scenario in ("simple", "retry", "delayed", "totp", "cancel", "multiple", "split", "expired",
+                              "consent", "external-code", "challenge-403", "code-403",
+                              "classic", "classic-note", "classic-header", "unrecognized"):
                 self.challenge()
             elif scenario == "spa":
                 self.send_page(NAV + """
@@ -165,8 +195,16 @@ class BWHAuthHandler(http.server.BaseHTTPRequestHandler):
                         if (response.ok) document.querySelector('main').innerHTML = '<h1>Welcome back</h1>';
                     }
                   </script>""")
+            elif scenario == "classic-wait":
+                self.send_page(CLASSIC_NAV + """<main></main><script>
+                    history.replaceState({}, "", "/clientarea.php");
+                    setTimeout(() => document.querySelector('main').innerHTML =
+                        '<h2>Device verification</h2><form method="post" action="/verify-email-2fa">' +
+                        '<input name="verification_code" id="email-otp" autocomplete="one-time-code">' +
+                        '<button id="verify-btn">Verify</button></form>', 950);
+                </script>""")
             elif scenario == "overlay":
-                self.send_page(NAV + """<h1>Welcome back</h1>
+                self.send_page(CLASSIC_HOME + """<h1>Welcome back</h1>
                     <form method="post" action="/verify-email-2fa">
                         <h2>Device verification</h2>
                         <input name="code" autocomplete="one-time-code"><button>Verify</button>
@@ -191,6 +229,8 @@ class BWHAuthHandler(http.server.BaseHTTPRequestHandler):
         if self.path == "/verify-email-2fa":
             if ["654321"] not in form.values() and form.get("digit") != list("654321"):
                 self.challenge(invalid=True)
+            elif scenario == "code-403":
+                self.send_page("Forbidden", 403)
             elif scenario == "spa":
                 self.send_page("OK", headers={"Set-Cookie": "approved=yes; Path=/; HttpOnly"})
             elif scenario == "simple":
@@ -216,8 +256,16 @@ def main():
             sys.exit("FAIL service requests before verification: " + repr(server.early_requests))
         if proc.returncode:
             sys.exit(proc.returncode)
+        if any(scenario == "unrecognized" for scenario, _ in server.requests):
+            sys.exit("FAIL guessed authentication on an unrecognized landing page")
+        if any(count > 1 for (scenario, path), count in server.requests.items() if path == "/services"):
+            sys.exit("FAIL repeated a services request")
         if any(count > 1 for (scenario, path), count in server.requests.items() if path == "/services/export-keys"):
             sys.exit("FAIL repeated a host export")
+        if any(scenario in ("entry-403", "login-form-403", "captcha-403") for scenario, _ in server.logins):
+            sys.exit("FAIL submitted credentials to a denied page")
+        if any(scenario == "list-403" and path != "/services" for scenario, path in server.requests):
+            sys.exit("FAIL followed a denied list request")
         if any(count > 1 for count in server.logins.values()):
             sys.exit("FAIL repeated a password submission")
         print("PASS loopback provider observed zero premature service requests, repeated logins or duplicate exports")

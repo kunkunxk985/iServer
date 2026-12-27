@@ -13,7 +13,7 @@ struct AppRootView: View {
         ZStack {
             if let fixture, !editing {
                 BandwagonConnectionSheet(
-                    setup: .init(draft: AppSettings(), onNext: { _ in }, onSkip: {}),
+                    onSetupComplete: {},
                     webAuth: fixture
                 )
                 .frame(width: 400)
@@ -136,7 +136,7 @@ struct AppRootView: View {
         }
         func auth(_ name: String) -> BandwagonWebAuthCoordinator {
             let url = URL(string: "http://127.0.0.1:\(port)/clientarea.php?scenario=\(name)")!
-            return BandwagonWebAuthCoordinator(loginMirrors: [url])
+            return BandwagonWebAuthCoordinator(loginURL: url)
         }
         let login = auth("multiple")
         fixture = login

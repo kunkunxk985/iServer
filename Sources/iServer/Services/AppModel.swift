@@ -558,6 +558,8 @@ final class AppModel {
         credentialAccessWarning = nil
         overview = OverviewResponse()
         subscriptionBases = nil
+        // When setup finishes, entering the shell starts the first refresh.
+        guard started else { return true }
         stopAutoRefresh()
         await load()
         startAutoRefresh()

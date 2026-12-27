@@ -1,27 +1,20 @@
 import SwiftUI
 
-/// Shared login editor. During setup, verified credentials stay in the wizard
-/// draft until the user finishes the optional panel step.
+/// Both first launch and Settings use the same verification and save path.
 struct BandwagonConnectionSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
 
-    struct Setup {
-        let draft: AppSettings
-        let onNext: (AppSettings) -> Void
-        let onSkip: () -> Void
-    }
-
-    var initialManualMode: Bool = false
-    var setup: Setup? = nil
+    let initialManualMode: Bool
+    let onSetupComplete: (() -> Void)?
 
     @StateObject private var webAuth: BandwagonWebAuthCoordinator
 
-    init(initialManualMode: Bool = false, setup: Setup? = nil,
+    init(initialManualMode: Bool = false, onSetupComplete: (() -> Void)? = nil,
          webAuth: @autoclosure @escaping () -> BandwagonWebAuthCoordinator = BandwagonWebAuthCoordinator()) {
         self.initialManualMode = initialManualMode
-        self.setup = setup
+        self.onSetupComplete = onSetupComplete
         _webAuth = StateObject(wrappedValue: webAuth())
     }
 
@@ -54,11 +47,11 @@ struct BandwagonConnectionSheet: View {
         )
     }
 
-    private var isConnected: Bool { setup == nil && model.settings.bwhReady }
+    private var isConnected: Bool { onSetupComplete == nil && model.settings.bwhReady }
     private var showsCredentialForm: Bool { !isConnected || switchingAccount }
 
     private var primaryButtonTitle: String {
-        if setup != nil { return manualExpanded ? "继续" : "登录并继续" }
+        if onSetupComplete != nil { return manualExpanded ? "继续" : "登录并继续" }
         return manualExpanded ? "验证并连接" : "登录"
     }
 
@@ -74,7 +67,7 @@ struct BandwagonConnectionSheet: View {
 
     var body: some View {
         Group {
-            if setup != nil {
+            if onSetupComplete != nil {
                 credentialForm
             } else {
                 VStack(alignment: .leading, spacing: 20) {
@@ -98,7 +91,7 @@ struct BandwagonConnectionSheet: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: switchingAccount)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: feedback)
         .onAppear {
-            let values = setup?.draft ?? model.settings
+            let values = model.settings
             manualVeid = values.bwhVeid
             manualApiKey = values.bwhApiKey
             manualApiBase = values.bwhApiBase.isEmpty ? AppSettings().bwhApiBase : values.bwhApiBase
@@ -242,7 +235,7 @@ struct BandwagonConnectionSheet: View {
                     SheetInlineFeedbackView(feedback: feedback, onCopyDiagnostic: copySanitizedDiagnostic)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else if !manualExpanded {
-                    Text("密码仅用于本次登录。验证后将读取主机列表和 API 密钥。")
+                    Text("通过 \(webAuth.loginURL.host ?? "") 登录，验证后读取主机列表和 API 密钥。")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -276,8 +269,8 @@ struct BandwagonConnectionSheet: View {
                     .keyboardShortcut(.cancelAction)
                     .disabled(saving || webAuth.isTimeoutPaused)
             } else {
-                if let setup {
-                    Button("稍后设置", action: setup.onSkip)
+                if let onSetupComplete {
+                    Button("稍后设置", action: onSetupComplete)
                         .buttonStyle(.glass)
                     Spacer()
                 } else {
@@ -298,7 +291,7 @@ struct BandwagonConnectionSheet: View {
                     .disabled(!primaryEnabled)
             }
         }
-        .controlSize(setup == nil ? .regular : .large)
+        .controlSize(onSetupComplete == nil ? .regular : .large)
     }
 
     private func hostChooser(_ hosts: [BandwagonHost]) -> some View {
@@ -345,7 +338,7 @@ struct BandwagonConnectionSheet: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(selected == nil)
             }
-            .controlSize(setup == nil ? .regular : .large)
+            .controlSize(onSetupComplete == nil ? .regular : .large)
         }
     }
 
@@ -363,16 +356,8 @@ struct BandwagonConnectionSheet: View {
         let key = manualApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let address = manualApiBase.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = address.isEmpty ? AppSettings().bwhApiBase : address
-        if let setup {
-            // Keep manual setup available offline.
-            var updated = setup.draft
-            updated.bwhVeid = veid
-            updated.bwhApiKey = key
-            updated.bwhApiBase = base
-            setup.onNext(updated)
-            return
-        }
-        beginVerification(veid: veid, apiKey: key, apiBase: base)
+        // Preserve offline entry for a manually configured first connection.
+        beginVerification(veid: veid, apiKey: key, apiBase: base, verify: onSetupComplete == nil)
     }
 
     private func handleWebAuthPhase(_ phase: BandwagonWebAuthCoordinator.Phase) {
@@ -403,10 +388,11 @@ struct BandwagonConnectionSheet: View {
         beginVerification(veid: selection.host.id, apiKey: key, apiBase: base)
     }
 
-    private func beginVerification(veid: String, apiKey: String, apiBase: String, closeOnPass: Bool = true) {
+    private func beginVerification(veid: String, apiKey: String, apiBase: String,
+                                   closeOnPass: Bool = true, verify: Bool = true) {
         guard operation == nil else { return }
-        feedback = .running("正在确认主机连接…")
-        var candidate = setup?.draft ?? model.settings
+        feedback = .running(verify ? "正在确认主机连接…" : "正在保存连接…")
+        var candidate = model.settings
         candidate.bwhVeid = veid
         candidate.bwhApiKey = apiKey
         candidate.bwhApiBase = apiBase
@@ -416,13 +402,8 @@ struct BandwagonConnectionSheet: View {
         operation = Task {
             let started = ContinuousClock.now
             do {
-                try await BWHClient.verifyConnection(candidate)
+                if verify { try await BWHClient.verifyConnection(candidate) }
                 try Task.checkCancellation()
-                if let setup {
-                    operation = nil
-                    setup.onNext(candidate)
-                    return
-                }
                 let elapsed = ContinuousClock.now - started
                 let ms = max(1, Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000))
                 if closeOnPass {
@@ -430,10 +411,15 @@ struct BandwagonConnectionSheet: View {
                     let didSave = await model.saveSettings(candidate)
                     saving = false
                     guard !Task.isCancelled else { return }
-                    if didSave {
-                        dismiss()
-                    } else {
+                    guard didSave else {
                         feedback = .failed("未能保存连接，请检查本机配置目录的写入权限。")
+                        operation = nil
+                        return
+                    }
+                    if let onSetupComplete {
+                        onSetupComplete()
+                    } else {
+                        dismiss()
                     }
                 } else {
                     feedback = .passed(milliseconds: ms)

@@ -2,7 +2,7 @@
 
 在 Mac 上查看搬瓦工 VPS 的流量余量、下次重置日期和服务器状态，管理 3X-UI 客户端。iServer 使用 SwiftUI、AppKit 和 Swift Charts，窗口、侧边栏、工具栏和表格都使用 macOS 原生控件。
 
-**[下载 iServer 0.1.1](https://github.com/kunkunxk985/iServer/releases/download/v0.1.1/iServer-0.1.1-macOS.dmg)** · [版本说明与校验文件](https://github.com/kunkunxk985/iServer/releases/latest) · macOS 26 或更高版本 · Apple 芯片
+**[下载 iServer 0.1.2](https://github.com/kunkunxk985/iServer/releases/download/v0.1.2/iServer-0.1.2-macOS.dmg)** · [版本说明与校验文件](https://github.com/kunkunxk985/iServer/releases/latest) · macOS 26 或更高版本 · Apple 芯片
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="Docs/Images/overview-dark.png">
@@ -18,7 +18,7 @@
 ## 安装和更新
 
 1. 下载 DMG，打开后将 **iServer** 拖入「应用程序」。安装包使用临时签名，未经 Apple 公证。
-2. 启动 iServer，按引导连接搬瓦工或 3X-UI，也可在「设置 → 连接」中管理账号。
+2. 启动 iServer，按引导连接搬瓦工，或点按「稍后设置」。3X-UI 可在「设置 → 连接」中添加。
 3. 在「设置 → 软件更新」中检查更新或调整自动更新。应用内安装更新要求应用位于 `/Applications/iServer.app`。
 
 **从 Bandwagon 迁移**时，先退出旧应用，再手动安装 iServer。iServer 沿用已有设置和缓存。旧应用不会自动切换到 iServer，请勿同时运行两个版本。
@@ -26,13 +26,13 @@
 如需核对安装包，请将 DMG 和同名的 `.sha256` 文件下载到同一目录，在该目录中执行以下命令。
 
 ```bash
-shasum -a 256 -c iServer-0.1.1-macOS.dmg.sha256
+shasum -a 256 -c iServer-0.1.2-macOS.dmg.sha256
 ```
 
 ## 连接搬瓦工
 
 - 选择「账号登录」，输入搬瓦工注册邮箱和密码。需要设备验证时，在弹窗输入邮件中的验证码，按回车或点按「验证」。如需重发验证码或完成额外检查，可点按「在官网验证」。
-- 官网确认登录后，iServer 会读取在用主机和对应的 API 密钥。有多台主机时请选择一台。连接前会向 KiwiVM 确认主机信息。
+- 登录窗口会显示本次使用的域名 `bwh81.net`。官网确认登录后，iServer 会读取在用主机和对应的 API 密钥。若只有一台在用主机且密钥可用，iServer 会向 KiwiVM 确认主机信息并保存连接，首次设置后直接进入总览。若有多台在用主机，请选择要连接的那一台。
 - 也可直接选择「API 密钥」，手动填写 KiwiVM 的 VEID 和 API Key。自定义 API 地址仅用于手动连接。
 
 搬瓦工账号密码和验证码仅用于当前登录，不写入设置。登录使用独立的临时网页会话，取消或完成时会清除。选定主机的 API 密钥按下方的本机数据规则保存。

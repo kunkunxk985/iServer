@@ -17,6 +17,8 @@ struct BandwagonVerificationSheet: View {
         return .continueLogin
     }
 
+    private var reviewingResult: Bool { login.codeStatus == .review }
+
     private var canVerify: Bool {
         login.codeStatus.acceptsInput && input.contains { !$0.isWhitespace }
     }
@@ -25,6 +27,8 @@ struct BandwagonVerificationSheet: View {
         Group {
             if !login.isTimeoutPaused {
                 ProgressView().frame(width: 384, height: 326)
+            } else if reviewingResult && !useWebsite {
+                resultSheet
             } else if challenge.usesCode && !useWebsite {
                 codeSheet
             } else {
@@ -37,6 +41,34 @@ struct BandwagonVerificationSheet: View {
             useWebsite = false
         }
         .onDisappear { input = "" }
+    }
+
+    private var resultSheet: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "person.crop.circle.badge.questionmark")
+                .font(.system(size: 36, weight: .medium))
+                .foregroundStyle(.tint)
+            Text("确认登录结果")
+                .font(.title2.bold())
+                .accessibilityAddTraits(.isHeader)
+            Text("验证码已提交，但暂时无法确认登录结果。请查看当前页面。若已登录，请打开「Services」中的「My Services」。")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("取消登录", action: cancel)
+                    .buttonStyle(.glass)
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("查看登录结果") { useWebsite = true }
+                    .buttonStyle(.glassProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .controlSize(.large)
+            .padding(.top, 4)
+        }
+        .padding(26)
+        .frame(width: 384)
     }
 
     private var codeSheet: some View {
@@ -121,7 +153,9 @@ struct BandwagonVerificationSheet: View {
         case .expired:
             Text("验证码已过期，请在官网重新获取。").foregroundStyle(Theme.pillWarningText)
         case .webpage:
-            Text("请点按「在官网验证」继续。").foregroundStyle(.secondary)
+            Text("官网需要进一步确认，请点按「在官网验证」。").foregroundStyle(.secondary)
+        case .review:
+            EmptyView()
         case .waiting, .checking:
             HStack(spacing: 7) {
                 ProgressView().controlSize(.small)
@@ -144,10 +178,10 @@ struct BandwagonVerificationSheet: View {
                     .foregroundStyle(.tint)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(challenge.title)
+                    Text(reviewingResult ? "确认登录结果" : challenge.title)
                         .font(.title2.bold())
                         .accessibilityAddTraits(.isHeader)
-                    Text(challenge.guidance)
+                    Text(reviewingResult ? "若已登录，请打开「Services」中的「My Services」。" : challenge.guidance)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
