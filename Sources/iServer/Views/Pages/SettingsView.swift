@@ -26,6 +26,50 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        GeometryReader { area in
+            // Constrain the rows, keeping the entire detail column scrollable.
+            preferences
+                .contentMargins(.horizontal, max(0, (area.size.width - 710) / 2), for: .scrollContent)
+        }
+        .focusedSceneValue(
+            \.settingsSave,
+            SettingsSaveCommand(isEnabled: isDirty && !saving, save: performSave)
+        )
+        .sheet(item: $activeModal) { modal in
+            switch modal {
+            case .bandwagon:
+                BandwagonConnectionSheet(initialManualMode: false)
+                    .environment(model)
+            case .bandwagonManual:
+                BandwagonConnectionSheet(initialManualMode: true)
+                    .environment(model)
+            case .xui:
+                XUIConnectionSheet()
+                    .environment(model)
+            }
+        }
+        .onAppear {
+            draft = model.settings
+            consumePendingModal()
+        }
+        .onChange(of: model.pendingSettingsAction) { _, _ in
+            consumePendingModal()
+        }
+        .onChange(of: model.settings) { _, latest in
+            draft = latest
+        }
+        .onChange(of: draft.refreshSeconds) { _, newValue in
+            guard newValue != model.settings.refreshSeconds else { return }
+            performSave()
+        }
+        .onChange(of: draft.autoUpdate) { _, newValue in
+            guard newValue != model.settings.autoUpdate else { return }
+            performSave()
+            AppUpdateCenter.shared.startAutomaticUpdates(enabled: newValue)
+        }
+    }
+
+    private var preferences: some View {
         Form {
             if hasTopBanner { bannersSection }
 
@@ -100,44 +144,6 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .toggleStyle(.switch)
-        .frame(maxWidth: 710)
-        .frame(maxWidth: .infinity)
-        .focusedSceneValue(
-            \.settingsSave,
-            SettingsSaveCommand(isEnabled: isDirty && !saving, save: performSave)
-        )
-        .sheet(item: $activeModal) { modal in
-            switch modal {
-            case .bandwagon:
-                BandwagonConnectionSheet(initialManualMode: false)
-                    .environment(model)
-            case .bandwagonManual:
-                BandwagonConnectionSheet(initialManualMode: true)
-                    .environment(model)
-            case .xui:
-                XUIConnectionSheet()
-                    .environment(model)
-            }
-        }
-        .onAppear {
-            draft = model.settings
-            consumePendingModal()
-        }
-        .onChange(of: model.pendingSettingsAction) { _, _ in
-            consumePendingModal()
-        }
-        .onChange(of: model.settings) { _, latest in
-            draft = latest
-        }
-        .onChange(of: draft.refreshSeconds) { _, newValue in
-            guard newValue != model.settings.refreshSeconds else { return }
-            performSave()
-        }
-        .onChange(of: draft.autoUpdate) { _, newValue in
-            guard newValue != model.settings.autoUpdate else { return }
-            performSave()
-            AppUpdateCenter.shared.startAutomaticUpdates(enabled: newValue)
-        }
     }
 
     private func consumePendingModal() {

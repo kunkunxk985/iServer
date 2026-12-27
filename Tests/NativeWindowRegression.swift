@@ -83,6 +83,21 @@ struct AppRootView: View {
             controls(NSTableView.self, in: window).first { $0.tableColumns.count == 6 }?.numberOfRows
         }
         await waitFor("client table") { rowCount() == 2 }
+        func filterTop() -> CGFloat? {
+            guard let picker = controls(NSSegmentedControl.self, in: window).first(where: { $0.segmentCount == 4 })
+                else { return nil }
+            return picker.convert(picker.bounds, to: nil).maxY
+        }
+        guard let top = filterTop(),
+              let firstTable = controls(NSTableView.self, in: window).first(where: { $0.tableColumns.count == 6 }),
+              !firstTable.usesAlternatingRowBackgroundColors else { fail("Unexpected client table appearance") }
+        model.clientListFilter = ClientFilter.off.rawValue
+        await waitFor("empty filter keeps columns") { rowCount() == 0 }
+        try? await Task.sleep(for: .milliseconds(250))
+        guard let emptyTop = filterTop(), abs(emptyTop - top) < 1,
+              firstTable.window === window else { fail("Empty client filter moved or replaced the table") }
+        model.clientListFilter = ClientFilter.all.rawValue
+        await waitFor("restored client table") { rowCount() == 2 }
         model.clientListQuery = "tablet"
         await waitFor("filtered table") { rowCount() == 1 }
         model.clientListQuery = ""

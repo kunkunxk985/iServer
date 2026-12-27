@@ -81,7 +81,7 @@ struct ClientsView: View {
                 .pickerStyle(.segmented)
                 .fixedSize()
 
-                if hasFilter && !rows.isEmpty {
+                if hasFilter {
                     Button("清除筛选") { clearFilter() }
                         .buttonStyle(.link)
                 }
@@ -104,18 +104,33 @@ struct ClientsView: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
 
-            if rows.isEmpty {
-                ContentUnavailableView {
-                    Label("没有匹配的客户端", systemImage: "magnifyingglass")
-                } actions: {
-                    Button("清除筛选", action: clearFilter)
+            // Keep one table and its column headers in place through an empty filter.
+            clientTable(rows)
+                .overlay {
+                    if rows.isEmpty {
+                        emptyFilter
+                            .fixedSize()
+                    }
                 }
-            } else {
-                clientTable(rows)
-            }
         }
         .onChange(of: rows.map(\.id)) { _, ids in
             if let selection, !ids.contains(selection) { self.selection = nil }
+        }
+    }
+
+    private var emptyFilter: some View {
+        let searching = !model.clientListQuery.isEmpty
+        let filter = model.clientList.filter
+        let label: (String, String) = switch (searching, filter) {
+        case (false, .off): ("没有已停用的客户端", "pause.circle")
+        case (false, .warn): ("没有需要预警的客户端", "exclamationmark.triangle")
+        case (false, .online): (model.overview.xui?.onlineUnknown == true ? "暂无最近活跃的客户端" : "暂无在线客户端", "dot.radiowaves.left.and.right")
+        default: ("没有匹配的客户端", "magnifyingglass")
+        }
+        return ContentUnavailableView {
+            Label(label.0, systemImage: label.1)
+        } actions: {
+            Button("查看全部客户端", action: clearFilter)
         }
     }
 
@@ -179,7 +194,7 @@ struct ClientsView: View {
             }
             .columnSize(ClientColumnShare.copy)
         }
-        .tableStyle(.inset(alternatesRowBackgrounds: true))
+        .tableStyle(.inset(alternatesRowBackgrounds: false))
         .focused($tableFocused)
         .onKeyPress(.return) {
             guard let selection else { return .ignored }

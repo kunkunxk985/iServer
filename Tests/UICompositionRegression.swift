@@ -56,6 +56,13 @@ struct UICompositionRegression {
             "Native split navigation and toolbar must respect the title bar safe area"
         )
         require(
+            contentView.contains(".toolbarBackgroundVisibility(.hidden, for: .windowToolbar)") &&
+            contentView.contains(".clipped()") && settings.contains("for: .scrollContent") &&
+            !settings.contains(".frame(maxWidth: 710)") &&
+            clients.contains("alternatesRowBackgrounds: false") && clients.contains("clientTable(rows)"),
+            "Keep the toolbar clear and constrain form content without shrinking the scroll surface"
+        )
+        require(
             statusButton.contains(".popover(") && statusButton.contains("model.copyDiagnosticSummary") &&
             contentView.contains("QuickSwitcherView(") && quickSwitcher.contains(".onKeyPress(.escape)") &&
             app.contains("keyboardShortcut(\"k\"") && app.contains("keyboardShortcut(\"f\""),

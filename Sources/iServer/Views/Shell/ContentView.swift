@@ -78,6 +78,10 @@ struct ContentView: View {
         } detail: {
             activePage
                 .frame(minWidth: 660, maxWidth: .infinity, maxHeight: .infinity)
+                // Keep scrolled content below the native title bar. Its buttons
+                // retain their system material without a rectangular backdrop.
+                .clipped()
+                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
                 .navigationTitle(tab.title)
                 .navigationSubtitle(subtitle)
                 .toolbar {
