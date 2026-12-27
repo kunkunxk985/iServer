@@ -7,6 +7,21 @@ import Foundation
    settings.xuiPassword = "p&+= fixture"
    settings.xuiTwoFactor = "123456"
    let expected = CommandLine.arguments[2]
+   if expected.hasPrefix("connect-") {
+     settings.bwhApiBase = "http://127.0.0.1:" + CommandLine.arguments[1] + "/bwh"
+     settings.bwhVeid = "123456"
+     settings.bwhApiKey = "fixture-only"
+     do {
+       try await BWHClient.verifyConnection(settings)
+       guard expected == "connect-valid" else { print("FAIL accepted invalid service"); exit(1) }
+     } catch BWHError.api(let message) where expected == "connect-rejected" && message.isEmpty {
+     } catch BWHError.invalidResponse where expected == "connect-malformed" {
+     } catch {
+       print("FAIL unexpected service validation result"); exit(1)
+     }
+     print("PASS single-request service validation " + expected)
+     return
+   }
    if expected == "concurrency" {
      settings.bwhApiBase = "http://127.0.0.1:" + CommandLine.arguments[1] + "/bwh"
      settings.bwhVeid = "fixture"; settings.bwhApiKey = "fixture"

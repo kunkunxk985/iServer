@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Keep both steps in the main window. Never open a second login sheet on first launch.
+/// Both setup steps share the main window. Only the provider challenge opens a sheet.
 struct ConnectionOnboardingView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -25,18 +25,18 @@ struct ConnectionOnboardingView: View {
     }
 
     private var setupContent: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: 22) {
             VStack(spacing: 8) {
                 Image(nsImage: NSApp.applicationIconImage)
                     .resizable()
-                    .frame(width: 96, height: 96)
+                    .frame(width: 88, height: 88)
                     .accessibilityHidden(true)
                 Text(step == .bandwagon ? "欢迎使用 iServer" : "连接 3X-UI")
-                    .font(.system(size: 26, weight: .bold))
+                    .font(.largeTitle.bold())
                     .accessibilityAddTraits(.isHeader)
                 Text(step == .bandwagon
-                    ? "连接搬瓦工，查看套餐用量和服务器状态。"
-                    : "连接面板即可管理客户端。你也可以稍后在设置中添加。")
+                    ? "连接搬瓦工，查看剩余流量和服务器状态。"
+                    : "添加面板以管理客户端，也可以稍后在设置中添加。")
                     .font(.body)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -55,8 +55,8 @@ struct ConnectionOnboardingView: View {
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: step)
-        .frame(width: 402)
-        .padding(.vertical, 28)
+        .frame(width: 400)
+        .padding(.vertical, 24)
         .frame(maxWidth: .infinity)
     }
 
@@ -82,7 +82,7 @@ struct ConnectionOnboardingView: View {
                 Button(saving ? "正在保存…" : "完成") {
                     Task { await finish(skippedXUI: false) }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.glassProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(!draft.xuiReady)
             }

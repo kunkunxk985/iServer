@@ -1,17 +1,31 @@
 import AppKit
 import SwiftUI
+import WebKit
 
 /// Stand-in for the startup view only. See scripts/test-window.sh.
 struct AppRootView: View {
     @Environment(AppModel.self) private var model
     @State private var welcome = true
+    @State private var fixture: BandwagonWebAuthCoordinator?
+    @State private var editing = false
 
     var body: some View {
         ZStack {
-            if welcome {
+            if let fixture, !editing {
+                BandwagonConnectionSheet(
+                    setup: .init(draft: AppSettings(), onNext: { _ in }, onSkip: {}),
+                    webAuth: fixture
+                )
+                .frame(width: 400)
+            } else if welcome {
                 ConnectionOnboardingView {}
             } else {
                 ContentView()
+            }
+        }
+        .sheet(isPresented: $editing) {
+            if let fixture {
+                BandwagonConnectionSheet(webAuth: fixture)
             }
         }
         .modifier(WindowAppearance(mode: model.settings.appearance))
@@ -37,6 +51,7 @@ struct AppRootView: View {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         await waitFor("a native secure field") { !controls(NSSecureTextField.self, in: window).isEmpty }
+        await checkLogin(in: window)
         let mac = Client(email: "mac@example.test", comment: "Desktop", used: 42, total: 100, online: true)
         let pad = Client(email: "pad@example.test", comment: "Tablet", used: 21, total: 100, online: false)
         model.overview.xui = XUIOverview(configured: true, clients: [mac, pad], onlineCount: 1, clientCount: 2)
@@ -100,6 +115,105 @@ struct AppRootView: View {
         exit(0)
     }
 
+    private func checkLogin(in window: NSWindow) async {
+        let port = UserDefaults.standard.integer(forKey: "IServerFixturePort")
+        guard port > 0 else { fail("Missing loopback port") }
+        let directory = ProcessInfo.processInfo.environment["ISERVER_TEST_IMAGES"].map { URL(fileURLWithPath: $0) }
+        func preview(_ name: String, _ target: NSWindow) async {
+            guard let directory else { return }
+            try? await Task.sleep(for: .milliseconds(400))
+            await DevSnapshot.capture(to: directory.appendingPathComponent("\(name).png"), window: target)
+        }
+        if directory != nil {
+            let initial = window.contentLayoutRect.size
+            window.setContentSize(NSSize(width: 930, height: 630))
+            for appearance in [AppearanceMode.light, .dark] {
+                model.settings.appearance = appearance
+                await preview("welcome-\(appearance)", window)
+            }
+            model.settings.appearance = .system
+            window.setContentSize(initial)
+        }
+        func auth(_ name: String) -> BandwagonWebAuthCoordinator {
+            let url = URL(string: "http://127.0.0.1:\(port)/clientarea.php?scenario=\(name)")!
+            return BandwagonWebAuthCoordinator(loginMirrors: [url])
+        }
+        let login = auth("multiple")
+        fixture = login
+        await waitFor("test login editor") { !controls(NSSecureTextField.self, in: window).isEmpty }
+        try? await Task.sleep(for: .milliseconds(180))
+        guard let email = controls(NSTextField.self, in: window).first(where: { $0.accessibilityLabel() == "邮箱" }),
+              let pass = controls(NSSecureTextField.self, in: window).first else {
+            fail("Missing native credential fields")
+        }
+        guard window.makeFirstResponder(email), let emailEditor = email.currentEditor() as? NSTextView else {
+            fail("Email field is not focusable")
+        }
+        emailEditor.selectAll(nil)
+        emailEditor.insertText("tester@example.test", replacementRange: emailEditor.selectedRange())
+        press("\t", code: 48, in: window)
+        await waitFor("secure field via Tab") { pass.currentEditor() != nil }
+        guard let passwordEditor = pass.currentEditor() as? NSTextView else { fail("Missing password editor") }
+        passwordEditor.insertText("fixture-password", replacementRange: passwordEditor.selectedRange())
+
+        try? await Task.sleep(for: .milliseconds(150))
+        press("\r", code: 36, in: window)
+        await waitFor("email verification sheet") { login.isTimeoutPaused && window.attachedSheet?.isVisible == true }
+        guard let sheet = window.attachedSheet, let view = login.webView,
+              view.url?.host == "127.0.0.1", pass.stringValue.isEmpty else { fail("Missing isolated login page") }
+        await waitFor("the native verification input") {
+            login.codeStatus == .available && sheet.firstResponder is NSTextView
+        }
+        guard view.window == nil && controls(WKWebView.self, in: sheet).isEmpty else {
+            fail("Email verification must keep the provider page out of the native sheet")
+        }
+        await preview("device", sheet)
+        if directory != nil {
+            sheet.appearance = NSAppearance(named: .aqua)
+            await preview("device-light", sheet)
+            sheet.appearance = nil
+        }
+        press("1", code: 18, in: sheet)
+        press("\r", code: 36, in: sheet)
+        await waitFor("wrong verification code with retry") {
+            login.codeStatus == .invalid && sheet.firstResponder is NSTextView
+        }
+        await preview("retry", sheet)
+        for (digit, key): (String, UInt16) in [("6", 22), ("5", 23), ("4", 21), ("3", 20), ("2", 19), ("1", 18)] {
+            press(digit, code: key, in: sheet)
+        }
+        await preview("filled", sheet)
+        press("\r", code: 36, in: sheet)
+        await waitFor("host selection after verification") {
+            if case .choosingHost = login.phase { return window.attachedSheet == nil }
+            return false
+        }
+        await preview("hosts", window)
+        fixture = nil
+        await waitFor("cancelled host selection") { login.phase == .idle }
+
+        let settings = auth("cancel")
+        fixture = settings
+        editing = true
+        await waitFor("settings editor") { window.attachedSheet?.isKeyWindow == true }
+        guard let editor = window.attachedSheet else { fail("No editor") }
+        await preview("settings", editor)
+        var password = "fixture-password"
+        settings.startLogin(email: "tester@example.test", password: &password)
+        await waitFor("settings verification sheet") {
+            settings.isTimeoutPaused && editor.attachedSheet?.isKeyWindow == true
+        }
+        guard let modal = editor.attachedSheet else { fail("Missing nested sheet") }
+        press("\u{1b}", code: 53, in: modal)
+        await waitFor("cancel from verification") {
+            settings.phase == .idle && editor.attachedSheet == nil && settings.webView == nil
+        }
+        editing = false
+        await waitFor("dismissed editor") { window.attachedSheet == nil }
+        fixture = nil
+        print("PASS native login fields, Return, email sheets, host picker and Escape cancellation")
+    }
+
     private func controls<T: NSView>(_ type: T.Type, in window: NSWindow) -> [T] {
         guard let root = window.contentView?.superview else { return [] }
         var stack = [root]
@@ -117,7 +231,7 @@ struct AppRootView: View {
             windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
             isARepeat: false, keyCode: code
         ) else { fail("Missing key event") }
-        NSApp.sendEvent(event)
+        if !window.performKeyEquivalent(with: event) { window.sendEvent(event) }
     }
 
     private func shortcut(_ key: String, _ code: UInt16, in window: NSWindow,

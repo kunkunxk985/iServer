@@ -47,7 +47,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else: self.send(404, "")
     def do_POST(self):
         if self.path.startswith("/bwh/"):
-            if self.mode == "bwh-auth":
+            if self.mode.startswith("connect-"):
+                Handler.api_requests.append(self.path)
+                form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+                if form != {"veid": ["123456"], "api_key": ["fixture-only"]}:
+                    self.send(400, {})
+                    return
+                self.send(200, {
+                    "connect-valid": {"error": 0, "hostname": "fixture.test"},
+                    "connect-rejected": {"error": 1, "message": "Do not echo fixture-only"},
+                    "connect-malformed": {"error": "unknown", "hostname": "fixture.test"},
+                }[self.mode])
+            elif self.mode == "bwh-auth":
                 self.send(200, {"error": 1, "message": "Invalid API credentials"})
             else:
                 time.sleep(2)
@@ -157,14 +168,22 @@ try:
         ("auth", "routing-auth"),
         ("unauthorized", "routing-401"),
         ("bwh-auth", "bwh-routing"),
+        ("connect-valid", "connect-valid"),
+        ("connect-rejected", "connect-rejected"),
+        ("connect-malformed", "connect-malformed"),
         ("success", "concurrency"),
         ("success", "writes"),
         ("write-reject", "write-reject"),
     ]:
         Handler.mode = mode
         Handler.login_count = 0
+        Handler.api_requests = []
         result = subprocess.run([sys.argv[1], str(server.server_port), expected])
         if result.returncode: sys.exit(result.returncode)
+        if mode.startswith("connect-"):
+            assert Handler.api_requests == ["/bwh/getServiceInfo"], "login should only load service info"
+            assert Handler.login_count == 0
+            continue
         expected_login_count = {"bwh-routing": 0, "writes": 5, "write-reject": 2}.get(expected, 1)
         assert Handler.login_count == expected_login_count, "duplicate login detected"
     print("PASS exactly one login per refresh (including concurrent callers)")

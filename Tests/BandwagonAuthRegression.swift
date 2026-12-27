@@ -17,19 +17,12 @@ struct BandwagonAuthRegression {
         // 3. Exponential backoff transient recovery ladder & hard retry cap
         verifyTransientBackoffSchedule()
 
-        // 4. Deterministic Email 2FA state machine: password zeroing, timeout pause on 2FA,
-        //    post-2FA resume -> header-mapped CSV extraction, cancel cleanup, and boundary errors
-        try await verifyCoordinatorEmail2FAAndBoundaryFlow()
-
-        // 5. End-to-end live WKWebView + local HTTP server Email 2FA flow whenever out-of-process
-        //    WebKit XPC is permitted by the host runner (e.g. non-nested-sandbox Terminal or CI).
-        if CommandLine.arguments.count > 1,
-           let port = Int(CommandLine.arguments[1]),
-           await canSpawnWebKitXPC() {
-            try await verifyLiveWebKitEmail2FAAndCancelFlow(port: port)
+        verifyLoginPolicy()
+        guard let argument = CommandLine.arguments.dropFirst().first, let port = Int(argument) else {
+            fail("Run through Tests/bwh_auth_fixture.py")
         }
-
-        print("PASS header-mapped CSV parser, sanitized diagnostics, exponential backoff, and Email 2FA pause/resume/wipe")
+        try await exerciseWebKit(port: port)
+        print("PASS login policy, live WebKit device verification, retry, cancellation, service discovery and selection")
     }
 
     private static func verifyHeaderMappedCSVParsing() {
@@ -39,10 +32,10 @@ struct BandwagonAuthRegression {
         private_ValidActiveKey22222222222222,1,"prod-host, ca-gia",0,2088776,203.0.113.55</pre></body></html>
         """
         require(
-            BandwagonCSVExportParser.parse(shuffledCSV) == .activeCredentials(
-                veid: "2088776",
+            BandwagonCSVExportParser.parse(shuffledCSV) == .active([BandwagonService(
+                host: BandwagonHost(id: "2088776", name: "prod-host, ca-gia", hasKey: true),
                 apiKey: "private_ValidActiveKey22222222222222"
-            ),
+            )]),
             "CSV parser must map VEID/IS_TERMINATED/API_KEY by header name and skip IS_TERMINATED=1"
         )
 
@@ -60,19 +53,20 @@ struct BandwagonAuthRegression {
         1928374,kvm,active-no-key,203.0.113.12,0,0,
         """
         require(
-            BandwagonCSVExportParser.parse(emptyKeyCSV) == .activeServiceMissingAPIKey(veid: "1928374"),
-            "CSV parser must surface .activeServiceMissingAPIKey when active VPS has empty API_KEY"
+            BandwagonCSVExportParser.parse(emptyKeyCSV) == .active([BandwagonService(host: BandwagonHost(id: "1928374", name: "active-no-key", hasKey: false), apiKey: nil)]),
+            "A host without an API key should still be selectable for manual connection"
         )
 
         let driftedHeader = """
         VEID,VM_TYPE,HOSTNAME,PRIMARY_IP,IS_TERMINATED
         1928374,kvm,active,203.0.113.12,0
         """
-        if case .unexpectedHeader(let cols) = BandwagonCSVExportParser.parse(driftedHeader) {
-            require(cols.contains("VEID") && !cols.contains("API_KEY"), "unexpectedHeader must list actual columns")
-        } else {
-            fail("CSV parser must report .unexpectedHeader when API_KEY column is absent")
-        }
+        require(BandwagonCSVExportParser.parse(driftedHeader) == .unexpectedHeader, "Detect changed headers")
+        let header = "VEID,IS_TERMINATED,API_KEY"
+        require(BandwagonCSVExportParser.parse(header) == .empty, "Header-only export")
+        require(BandwagonCSVExportParser.parse(header + "\n123456,unknown,") == .malformed, "Unknown state")
+        require(BandwagonCSVExportParser.parse(header + ",VEID") == .unexpectedHeader, "Repeated header")
+        require(BandwagonCSVExportParser.parse(header + "\n123456,0,\n123456,0,") == .malformed, "Duplicate VEID")
 
         require(
             BandwagonCSVExportParser.parse("<html><body>Client Area Login</body></html>") == .notCSV,
@@ -127,199 +121,151 @@ struct BandwagonAuthRegression {
     }
 
     @MainActor
-    private static func verifyCoordinatorEmail2FAAndBoundaryFlow() async throws {
-        var comps = URLComponents()
-        comps.scheme = "http"
-        comps.host = "127.0.0.1"
-        comps.port = 9
-        comps.path = "/clientarea.php"
-        let coordinator = BandwagonWebAuthCoordinator(loginMirrors: [comps.url!])
-
-        // Verify isVisibleInput is present in coordinator JS so hidden username fields on Email 2FA pages never mask 2FA
-        let coordinatorSource = try String(
-            contentsOfFile: "Sources/iServer/Views/Pages/Settings/BandwagonWebAuthCoordinator.swift",
-            encoding: .utf8
-        )
-        require(
-            coordinatorSource.contains("function isVisibleInput(el)") &&
-            coordinatorSource.contains("userCandidates.some(isVisibleInput)"),
-            "Coordinator JS must ignore <input type='hidden' name='username'> on WHMCS Email 2FA pages"
-        )
-
-        var password = "correct-horse-battery"
-        coordinator.startLogin(email: "tester@example.com", password: &password)
-        require(password.isEmpty, "startLogin must immediately zero caller's inout password buffer")
-        require(!coordinator.isTimeoutPaused, "Timeout must start armed before 2FA")
-
-        // Step A: Login form detected -> fills & transitions to authenticating
-        await coordinator.handleClientAreaSnapshot(
-            ["hasLoginForm": true],
-            currentURL: "/clientarea.php"
-        )
-        if case .authenticating = coordinator.phase {} else {
-            fail("Expected .authenticating after submitting login form, got \(coordinator.phase)")
+    private static func verifyLoginPolicy() {
+        let page = BandwagonLoginPage(["email": true, "services": true, "account": true, "exportAvailable": true])
+        require(page == .verification(.email), "Email challenge must take precedence over service links")
+        require(BandwagonLoginPage(["twoFactor": true, "login": true]) == .verification(.authenticator), "TOTP first")
+        require(BandwagonLoginPage(["captcha": true, "account": true]) == .verification(.security), "Captcha first")
+        let coordinator = BandwagonWebAuthCoordinator()
+        require(coordinator.webView == nil, "No network or browser on startup")
+        for address in ["http://bandwagonhost.com", "https://bandwagonhost.com.example.invalid",
+                        "https://user@bwh81.net", "http://127.0.0.1:8080", "https://bwh89.net:8443"] {
+            require(!coordinator.allows(URL(string: address)!), "Invalid login origin")
         }
-
-        // Step B: Email 2FA challenge -> must transition to .verificationRequired and PAUSE timeout
-        await coordinator.handleClientAreaSnapshot(
-            [
-                "hasTwoFactor": true,
-                "isEmailTwoFactor": true,
-                "hasLoginForm": false,
-                "isLoggedIn": false,
-            ],
-            currentURL: "/dologin.php"
-        )
-        if case .verificationRequired(let hint) = coordinator.phase {
-            require(hint.contains("验证码") && hint.contains("暂停"), "Email 2FA hint must explain paused timeout: \(hint)")
-        } else {
-            fail("Expected .verificationRequired on Email 2FA challenge, got \(coordinator.phase)")
-        }
-        require(coordinator.isTimeoutPaused, "Timeout timer MUST pause while waiting for user Email 2FA input")
-
-        // Step C: User submits 2FA -> lands on /services with shuffled CSV export -> resumes & extracts active host
-        let post2FAShuffledCSV = """
-        API_KEY,HOSTNAME,IS_TERMINATED,PRIMARY_IP,VEID
-        private_TerminatedKeyShouldNeverBePicked1234,"old-box, archived",1,198.51.100.9,1111111
-        private_ActiveFixtureKey9876543210abcdef,"us-ca, prod-node",0,203.0.113.88,2468135
-        """
-        await coordinator.handleClientAreaSnapshot(
-            [
-                "isLoggedIn": true,
-                "onStandaloneServices": true,
-                "exportHttpStatus": 200,
-                "fetchedCsvRoute": "/services/export-keys",
-                "fetchedCsvPayload": post2FAShuffledCSV,
-            ],
-            currentURL: "/services"
-        )
-        require(
-            coordinator.phase == .extracted(veid: "2468135", apiKey: "private_ActiveFixtureKey9876543210abcdef"),
-            "Expected active host extraction after 2FA, got \(coordinator.phase)"
-        )
-        require(!coordinator.isTimeoutPaused, "Timeout pause flag must clear after extraction completes")
-
-        // Step D: Cancel / close modal during Email 2FA -> must clear paused timeout and wipe session
-        var pwd2 = "correct-horse-battery"
-        coordinator.startLogin(email: "tester@example.com", password: &pwd2)
-        await coordinator.handleClientAreaSnapshot(
-            ["hasTwoFactor": true, "isEmailTwoFactor": true],
-            currentURL: "/dologin.php"
-        )
-        require(coordinator.isTimeoutPaused, "Timeout must pause on second 2FA run")
-        coordinator.destroySession()
-        require(!coordinator.isTimeoutPaused, "destroySession() during 2FA must reset paused timeout state")
-
-        // Step E: Wrong password boundary -> straight Chinese message + sanitized diagnostic on /dologin.php
-        var badPwd = "wrong-pass"
-        coordinator.startLogin(email: "tester@example.com", password: &badPwd)
-        await coordinator.handleClientAreaSnapshot(["hasLoginForm": true], currentURL: "/clientarea.php")
-        await coordinator.handleClientAreaSnapshot(
-            ["hasLoginForm": true, "hasLoginError": true, "alertMessage": "Login Details Incorrect"],
-            currentURL: "/dologin.php"
-        )
-        if case .failed(let msg) = coordinator.phase {
-            require(msg.contains("邮箱或密码不正确"), "Wrong password error message drifted: \(msg)")
-        } else {
-            fail("Expected .failed on wrong password, got \(coordinator.phase)")
-        }
-        require(coordinator.lastDiagnostic?.route == "/dologin.php", "Wrong password diagnostic must record /dologin.php")
-        coordinator.destroySession()
+        var password = "test"
+        coordinator.startLogin(email: " ", password: &password)
+        require(password.isEmpty && coordinator.webView == nil, "Invalid attempt retains no password or browser")
     }
 
     @MainActor
-    private static func canSpawnWebKitXPC() async -> Bool {
-        final class ProbeNav: NSObject, WKNavigationDelegate {
-            var finished = false
-            func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finished = true }
-            func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { finished = true }
+    private static func exerciseWebKit(port: Int) async throws {
+        func start(_ scenario: String, password: String = "fixture-password") -> BandwagonWebAuthCoordinator {
+            let url = URL(string: "http://127.0.0.1:\(port)/clientarea.php?scenario=\(scenario)")!
+            let coordinator = BandwagonWebAuthCoordinator(loginMirrors: [url])
+            var input = password
+            coordinator.startLogin(email: "tester@example.test", password: &input)
+            require(input.isEmpty && !coordinator.isTimeoutPaused, "Clear password and arm timeout at login")
+            return coordinator
         }
-        let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .nonPersistent()
-        let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 80, height: 80), configuration: cfg)
-        let nav = ProbeNav()
-        wv.navigationDelegate = nav
-        wv.loadHTMLString("<html><body>ok</body></html>", baseURL: nil)
-        let deadline = Date().addingTimeInterval(1.0)
-        while !nav.finished && Date() < deadline {
-            pumpMainRunLoop(0.04)
-            try? await Task.sleep(for: .milliseconds(20))
+
+        for scenario in ["simple", "retry", "totp", "delayed", "spa", "late", "split", "multiple"] {
+            let auth = start(scenario)
+            let expected: BandwagonVerification = scenario == "totp" ? .authenticator : .email
+            try await waitFor(scenario, auth) { auth.phase == .verificationRequired(expected) }
+            require(auth.isTimeoutPaused && auth.webView != nil, "Verification must keep the original page and pause timeout")
+            try await waitFor("native code input for " + scenario, auth) { auth.codeStatus == .available }
+            if scenario == "retry" {
+                try await submitFixture(auth, valid: false)
+                try await waitFor("rejected code", auth) { auth.codeStatus == .invalid }
+                try await Task.sleep(for: .milliseconds(800))
+                require(auth.isTimeoutPaused && auth.lastDiagnostic == nil, "Wrong code must leave retry available")
+            }
+            try await submitFixture(auth, valid: true)
+            if scenario == "multiple" {
+                try await waitFor("host picker", auth) {
+                    if case .choosingHost = auth.phase { return true }
+                    return false
+                }
+                guard case .choosingHost(let hosts) = auth.phase else { fail("Missing host picker") }
+                require(hosts.map(\.id) == ["2468135", "7654321", "7162534"], "Keep active services in order")
+                require(!hosts[2].hasKey && auth.webView == nil, "Missing key host needs manual connection")
+                require(auth.takeService(id: "1111111") == nil, "Cannot select terminated service")
+                require(auth.takeService(id: "7654321")?.host.name == "another", "User selection must win")
+            } else {
+                try await expectReady(scenario, auth)
+            }
+            require(auth.takeService() == nil, "Credentials must be consumed just once")
         }
-        return nav.finished
+
+        for scenario in ["expired", "consent", "external-code"] {
+            let auth = start(scenario)
+            let expected: BandwagonCodeStatus = scenario == "expired" ? .expired : .webpage
+            try await waitFor(scenario, auth) { auth.codeStatus == expected }
+            require(!auth.codeStatus.acceptsInput && auth.isTimeoutPaused, "Preserve provider-only verification")
+            auth.cancelVerification()
+        }
+
+        let overlay = start("overlay")
+        try await waitFor("visible overlay", overlay) { overlay.codeStatus == .available }
+        try await Task.sleep(for: .seconds(2))
+        require(overlay.isTimeoutPaused && overlay.codeStatus == .webpage, "Removing a prompt does not confirm login")
+        overlay.destroySession()
+
+        let cancelled = start("cancel")
+        try await waitFor("cancel", cancelled) { cancelled.isTimeoutPaused }
+        let oldView = cancelled.webView
+        cancelled.cancelVerification()
+        require(cancelled.phase == .idle && !cancelled.isTimeoutPaused, "Cancel must return to idle")
+        require(cancelled.webView == nil && oldView?.navigationDelegate == nil, "Late callbacks must be detached")
+        var wrong = "wrong"
+        cancelled.startLogin(email: "tester@example.test", password: &wrong)
+        try await waitFor("wrong password", cancelled, expectingFailure: true) { cancelled.lastDiagnostic != nil }
+        guard case .failed(let error) = cancelled.phase else { fail("Missing failed phase") }
+        require(error.contains("邮箱或密码不正确"), "Password failure should not mention services")
+        require(cancelled.lastDiagnostic?.route == "/dologin.php", "Unexpected diagnostic route")
+        require(cancelled.webView == nil && wrong.isEmpty, "Failed attempt must discard the browser")
+
+        for scenario in ["logout-only", "shell", "external", "captcha"] {
+            let auth = start(scenario)
+            try await waitFor(scenario, auth) { auth.isTimeoutPaused }
+            if scenario == "captcha" {
+                require(auth.phase == .verificationRequired(.security), "Manual CAPTCHA required")
+                _ = try await auth.webView?.evaluateJavaScript("document.querySelector('#login').click()")
+                try await expectReady(scenario, auth)
+            } else {
+                require(auth.phase == .verificationRequired(.continueLogin), "Unknown or unsafe page requires review")
+                auth.destroySession()
+            }
+        }
+        for scenario in ["form", "legacy"] {
+            try await expectReady(scenario, start(scenario))
+        }
+        for scenario in ["no-export", "malformed", "forbidden", "external-export"] {
+            let auth = start(scenario)
+            try await waitFor(scenario, auth, expectingFailure: true) { auth.lastDiagnostic != nil }
+            guard case .failed(let message) = auth.phase else { fail("Missing list diagnostic") }
+            require(!message.contains("已停用") && !message.contains("空的主机"), "Unrecognized list must not mean no VPS")
+            if scenario == "no-export" { require(message.contains("已显示主机"), "Acknowledge existing VPS") }
+            if scenario == "forbidden" { require(auth.lastDiagnostic?.httpStatus == "HTTP 403", "Use observed status") }
+        }
     }
 
     @MainActor
-    private static func verifyLiveWebKitEmail2FAAndCancelFlow(port: Int) async throws {
-        var comps = URLComponents()
-        comps.scheme = "http"
-        comps.host = "127.0.0.1"
-        comps.port = port
-        comps.path = "/clientarea.php"
-        guard let loginURL = comps.url else { fail("Could not construct loopback URL") }
-        let coordinator = BandwagonWebAuthCoordinator(loginMirrors: [loginURL])
-
-        var password = "correct-horse-battery"
-        coordinator.startLogin(email: "tester@example.com", password: &password)
-        require(password.isEmpty, "startLogin must immediately zero caller's inout password buffer")
-
-        var hit2FA = false
-        for _ in 0..<80 {
-            pumpMainRunLoop(0.05)
-            if case .verificationRequired(let hint) = coordinator.phase {
-                require(hint.contains("验证码"), "Email 2FA hint must mention verification code: \(hint)")
-                require(coordinator.isTimeoutPaused, "Timeout timer MUST pause while waiting for user Email 2FA input")
-                hit2FA = true
-                break
-            }
-            if case .failed(let reason) = coordinator.phase {
-                fail("Unexpected failure before Email 2FA: \(reason)")
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        require(hit2FA, "Coordinator did not transition to .verificationRequired on Email 2FA page")
-
-        let submit2FA = """
-        const otp = document.querySelector('#email-otp');
-        const btn = document.querySelector('#verify-btn');
-        if (!otp || !btn) return false;
-        otp.value = '654321';
-        btn.click();
-        return true;
-        """
-        let submitted = (try? await coordinator.webView.callAsyncJavaScript(
-            submit2FA,
-            arguments: [:],
-            in: nil,
-            contentWorld: .page
-        ) as? Bool) == true
-        require(submitted, "Failed to submit Email 2FA form inside inline WKWebView")
-
-        var extractedPair: (String, String)?
-        for _ in 0..<80 {
-            pumpMainRunLoop(0.05)
-            if case .extracted(let veid, let apiKey) = coordinator.phase {
-                extractedPair = (veid, apiKey)
-                break
-            }
-            if case .failed(let reason) = coordinator.phase {
-                fail("Extraction failed after 2FA submission: \(reason)")
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        guard let (veid, apiKey) = extractedPair else {
-            fail("Coordinator did not finish extraction after Email 2FA submission (phase=\(coordinator.phase))")
-        }
-        require(
-            veid == "2468135" && apiKey == "private_ActiveFixtureKey9876543210abcdef",
-            "Expected active host (2468135) from shuffled CSV, got (\(veid), \(apiKey))"
-        )
-        require(!coordinator.isTimeoutPaused, "Timeout pause flag must clear upon completion")
-        coordinator.destroySession()
+    private static func expectReady(_ scenario: String, _ auth: BandwagonWebAuthCoordinator) async throws {
+        try await waitFor(scenario, auth) { auth.phase == .ready }
+        require(auth.webView == nil && !auth.isTimeoutPaused, "Finish must discard verification session")
+        let service = auth.takeService()
+        require(service?.host.id == "2468135" && service?.apiKey == "private_ActiveFixtureKey9876543210abcdef",
+                "Wrong service after \(scenario)")
     }
 
     @MainActor
-    private static func pumpMainRunLoop(_ seconds: Double) {
-        CFRunLoopRunInMode(.defaultMode, seconds, false)
+    private static func submitFixture(_ auth: BandwagonWebAuthCoordinator, valid: Bool) async throws {
+        guard let view = auth.webView, view.url?.host == "127.0.0.1" else { fail("Fixture only") }
+        var code = valid ? "654 321" : "wrong"
+        auth.submitCode(&code)
+        require(code.isEmpty && auth.codeStatus == .checking, "Clear native input and lock duplicate submissions")
+        var duplicate = "unused"
+        auth.submitCode(&duplicate)
+        require(duplicate.isEmpty && auth.codeStatus == .checking, "Ignore a second submit while awaiting the provider")
+    }
+
+    @MainActor
+    private static func waitFor(_ label: String, _ auth: BandwagonWebAuthCoordinator,
+                                expectingFailure: Bool = false, until: @MainActor () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(9)
+        while ContinuousClock.now < deadline {
+            if await until() { return }
+            if !expectingFailure, case .failed(let message) = auth.phase { fail("\(label) failed: \(message)") }
+            pumpWebKit()
+            try await Task.sleep(for: .milliseconds(35))
+        }
+        fail("Timed out: \(label), phase \(auth.phase)")
+    }
+
+    @MainActor
+    private static func pumpWebKit() {
+        CFRunLoopRunInMode(.defaultMode, 0.02, false)
     }
 
     private static func require(_ condition: @autoclosure () -> Bool, _ message: String) {

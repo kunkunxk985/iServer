@@ -14,18 +14,15 @@ enum RomanInputPolicy {
 struct RomanCredentialField: NSViewRepresentable {
     @Binding var text: String
     let title: String
-    let placeholder: String
     let isSecure: Bool
 
     init(
         _ title: String,
         text: Binding<String>,
-        placeholder: String = "",
         isSecure: Bool = false
     ) {
         self.title = title
         _text = text
-        self.placeholder = placeholder
         self.isSecure = isSecure
     }
 
@@ -40,13 +37,13 @@ struct RomanCredentialField: NSViewRepresentable {
 
         field.delegate = context.coordinator
         field.stringValue = text
-        field.placeholderString = placeholder
         field.setAccessibilityLabel(title)
+        field.isEnabled = context.environment.isEnabled
         field.isEditable = true
         field.isSelectable = true
-        field.isBezeled = true
-        field.bezelStyle = .roundedBezel
-        field.focusRingType = .default
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
         field.font = .systemFont(ofSize: NSFont.systemFontSize)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -60,11 +57,9 @@ struct RomanCredentialField: NSViewRepresentable {
 
     func updateNSView(_ field: NSTextField, context: Context) {
         context.coordinator.parent = self
+        field.isEnabled = context.environment.isEnabled
         if field.stringValue != text {
             field.stringValue = text
-        }
-        if field.placeholderString != placeholder {
-            field.placeholderString = placeholder
         }
         field.setAccessibilityLabel(title)
         RomanInputPolicy.apply(to: field)
@@ -78,14 +73,14 @@ struct RomanCredentialField: NSViewRepresentable {
         }
 
         func controlTextDidChange(_ notification: Notification) {
-            guard let field = notification.object as? NSTextField else { return }
+            guard let field = notification.object as? NSTextField, field.isEnabled else { return }
             if parent.text != field.stringValue {
                 parent.text = field.stringValue
             }
         }
 
         func controlTextDidEndEditing(_ notification: Notification) {
-            guard let field = notification.object as? NSTextField else { return }
+            guard let field = notification.object as? NSTextField, field.isEnabled else { return }
             if parent.text != field.stringValue {
                 parent.text = field.stringValue
             }

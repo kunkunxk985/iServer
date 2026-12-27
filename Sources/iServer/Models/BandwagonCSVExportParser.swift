@@ -1,24 +1,25 @@
 import Foundation
 
-/// Anti-fragile RFC-4180 CSV parser for BandwagonHost's official
-/// `"Export all services with private API keys"` endpoint.
-///
-/// Design invariants:
-/// 1. **Header-name mapping only**: maps `VEID`, `IS_TERMINATED`, and `API_KEY`
-///    dynamically by case-insensitive column header name — never hardcoded indices.
-/// 2. **Active services only**: strictly retains rows where `IS_TERMINATED` is
-///    `"0"` (or `"false"`). Cancelled/terminated hosts (`"1"`) are never selected.
-/// 3. **Explicit edge-case diagnostics**: distinguishes missing/empty `API_KEY`
-///    on an active host (`.activeServiceMissingAPIKey`) and unexpected/drifted
-///    CSV schemas (`.unexpectedHeader`) from `.allServicesTerminated` and `.notCSV`,
-///    so the coordinator can fall back to KiwiVM `main-exec.php?mode=api` and report
-///    an exact, non-misleading error if fallback also fails.
+/// The chooser and published login phase only receive descriptors. API keys
+/// are retained by the current login attempt until selection or cancellation.
+struct BandwagonHost: Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let hasKey: Bool
+}
+
+struct BandwagonService: Equatable, Sendable {
+    let host: BandwagonHost
+    let apiKey: String?
+}
+
 enum BandwagonCSVParseResult: Equatable, Sendable {
     case notCSV
-    case activeCredentials(veid: String, apiKey: String)
-    case activeServiceMissingAPIKey(veid: String)
+    case active([BandwagonService])
+    case empty
     case allServicesTerminated
-    case unexpectedHeader(columns: [String])
+    case malformed
+    case unexpectedHeader
 }
 
 enum BandwagonCSVExportParser {
@@ -62,55 +63,41 @@ enum BandwagonCSVExportParser {
             return .notCSV
         }
 
-        for required in requiredColumns where headerMap[required] == nil {
-            return .unexpectedHeader(columns: headerColumns)
-        }
-
-        guard let veidCol = headerMap["VEID"],
+        guard requiredColumns.allSatisfy({ name in headerColumns.filter { $0 == name }.count == 1 }),
+              let veidCol = headerMap["VEID"],
               let terminatedCol = headerMap["IS_TERMINATED"],
-              let apiKeyCol = headerMap["API_KEY"] else {
-            return .unexpectedHeader(columns: headerColumns)
-        }
+              let apiKeyCol = headerMap["API_KEY"] else { return .unexpectedHeader }
 
         let maxRequiredIndex = max(veidCol, max(terminatedCol, apiKeyCol))
-        var sawAnyServiceRow = false
-        var sawTerminatedServiceRow = false
-        var firstActiveMissingKeyVeid: String?
-
-        for rawLine in rawLines[(startLine + 1)...] {
+        var active: [BandwagonService] = []
+        var seen = Set<String>()
+        var sawTerminated = false
+        var malformed = false
+        for rawLine in rawLines.dropFirst(startLine + 1) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty, line.contains(",") else { continue }
+            guard !line.isEmpty else { continue }
             let cols = splitCSVLine(line)
-            // Stop scanning if trailing HTML text after `</pre>` no longer matches CSV structure.
-            guard cols.count > maxRequiredIndex else { continue }
-
-            let veid = cols[veidCol].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard isValidVeid(veid) else { continue }
-
-            sawAnyServiceRow = true
-            let termRaw = cols[terminatedCol].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let isActive = (termRaw == "0" || termRaw == "false" || termRaw == "no")
-            if !isActive {
-                sawTerminatedServiceRow = true
+            guard cols.count > maxRequiredIndex, isValidVeid(cols[veidCol]) else {
+                malformed = true
                 continue
             }
-
-            let rawKey = cols[apiKeyCol].trimmingCharacters(in: .whitespacesAndNewlines)
-            if isValidPrivateAPIKey(rawKey) {
-                return .activeCredentials(veid: veid, apiKey: rawKey)
-            } else if firstActiveMissingKeyVeid == nil {
-                firstActiveMissingKeyVeid = veid
+            let veid = cols[veidCol]
+            switch cols[terminatedCol].lowercased() {
+            case "1", "true", "yes":
+                sawTerminated = true
+            case "0", "false", "no":
+                guard seen.insert(veid).inserted else { return .malformed }
+                let key = isValidPrivateAPIKey(cols[apiKeyCol]) ? cols[apiKeyCol] : nil
+                let name = headerMap["HOSTNAME"].flatMap { cols.indices.contains($0) ? cols[$0] : nil } ?? ""
+                let host = BandwagonHost(id: veid, name: name, hasKey: key != nil)
+                active.append(BandwagonService(host: host, apiKey: key))
+            default:
+                malformed = true
             }
         }
-
-        if let missingKeyVeid = firstActiveMissingKeyVeid {
-            return .activeServiceMissingAPIKey(veid: missingKeyVeid)
-        }
-        if sawTerminatedServiceRow || sawAnyServiceRow {
-            return .allServicesTerminated
-        }
-        // Header existed with zero service rows underneath: account has zero VPSes.
-        return .allServicesTerminated
+        if !active.isEmpty { return .active(active) }
+        if malformed { return .malformed }
+        return sawTerminated ? .allServicesTerminated : .empty
     }
 
     /// RFC-4180 single-line CSV field splitter supporting quoted commas and escaped `""`.
@@ -153,7 +140,7 @@ enum BandwagonCSVExportParser {
 
     private static func isValidVeid(_ value: String) -> Bool {
         guard (4...12).contains(value.count) else { return false }
-        return value.allSatisfy(\.isNumber)
+        return value.allSatisfy { $0.isASCII && $0.isNumber }
     }
 
     private static func isValidPrivateAPIKey(_ value: String) -> Bool {

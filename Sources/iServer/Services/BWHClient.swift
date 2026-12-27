@@ -51,6 +51,29 @@ enum BWHError: LocalizedError {
 }
 
 enum BWHClient {
+    /// A single service-info request is sufficient for connection setup.
+    /// Live metrics and usage history belong to the subsequent overview refresh.
+    static func verifyConnection(_ settings: AppSettings) async throws {
+        let raw = try await callData("getServiceInfo", settings: settings, timeout: 20, recordFailure: true)
+        let info: [String: Any]
+        do {
+            info = try decode(raw, route: "/v1/getServiceInfo")
+        } catch BWHError.api {
+            // The login UI must never echo a remote diagnostic containing credentials.
+            throw BWHError.api("")
+        }
+        guard JSONValue.string(info["error"]) == "0",
+              !JSONValue.string(info["hostname"]).isEmpty || !JSONValue.string(info["plan"]).isEmpty
+                || info["plan_monthly_data"] is NSNumber else {
+            _ = ConnectionDiagnostics.record(
+                service: "Bandwagon", stage: "确认主机信息", route: "/v1/getServiceInfo",
+                error: BWHError.invalidResponse
+            )
+            throw BWHError.invalidResponse
+        }
+        ConnectionDiagnostics.clear(for: "Bandwagon")
+    }
+
     static func fetch(_ settings: AppSettings) async throws -> (BWHOverview, [HistoryPoint]) {
         // All three calls start together. `ve_used_disk_space_b` and
         // `ve_status` are NOT part of getServiceInfo — KiwiVM only reports

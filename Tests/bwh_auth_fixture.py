@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Local loopback HTTP fixture exercising BandwagonWebAuthCoordinator's full
-Email 2FA + timeout pause/resume + /services + header-mapped CSV export flow."""
+"""Loopback-only provider for end-to-end login. Every list request must follow approval."""
+from collections import Counter
 import http.server
 import subprocess
 import sys
@@ -8,159 +8,222 @@ import threading
 import urllib.parse
 
 
+LOGIN = """
+<form method="post" action="/dologin.php">
+  <input type="hidden" name="token" value="fixture" />
+  <input type="text" name="username" />
+  <input type="password" name="password" />
+  <button type="submit" id="login">Login</button>
+</form>
+<footer>My Services | Contact Us</footer>"""
+NAV = '<a href="/logout.php">Logout</a><a href="/services">My Services</a>'
+CSV = """API_KEY,HOSTNAME,IS_TERMINATED,PRIMARY_IP,VEID
+private_TerminatedKeyShouldNeverBePicked1234,"old-box, archived",1,198.51.100.9,1111111
+private_ActiveFixtureKey9876543210abcdef,"us-ca, prod-node",0,203.0.113.88,2468135"""
+LINK = '<a href="/services/export-keys">Export all services with private API keys</a>'
+
+
 class BWHAuthHandler(http.server.BaseHTTPRequestHandler):
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError):
+            # Cancelling a WebKit session also closes its idle connections.
+            pass
+
     def log_message(self, fmt, *args):
         pass
 
-    def _send_html(self, status, body, headers=None):
-        encoded = body.encode("utf-8")
+    def send_page(self, body, status=200, headers=None):
+        data = body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(encoded)))
-        if headers:
-            for k, v in headers.items():
-                self.send_header(k, v)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(encoded)
+        self.wfile.write(data)
 
-    def _is_authed(self):
-        cookie = self.headers.get("Cookie", "")
-        return "bwh_session=authed_ok" in cookie
+    def cookie(self, name):
+        for item in self.headers.get("Cookie", "").split(";"):
+            key, _, value = item.strip().partition("=")
+            if key == name:
+                return value
+        return ""
+
+    def challenge(self, invalid=False):
+        scenario = self.cookie("scenario")
+        nav = "" if scenario == "simple" else NAV
+        heading = "Device verification"
+        code_field = '<input name="device_challenge" autocomplete="one-time-code" id="email-otp">'
+        detail = "Enter the device verification code sent to your email."
+        if scenario == "simple":
+            heading = "Verification Code Required"
+            code_field = '<input type="text" name="code" id="email-otp">'
+        if scenario == "totp":
+            heading = "Two-Factor Authentication"
+            detail = "Enter a code from your authenticator."
+            code_field = '<input type="tel" name="totp" id="email-otp">'
+        if scenario == "consent":
+            code_field += '<input type="checkbox" name="remember">Remember device'
+        if scenario == "split":
+            code_field = "".join('<input name="digit" type="tel" maxlength="1">' for _ in range(6))
+        if scenario == "delayed":
+            code_field = """<div id="later"></div>
+            <script>setTimeout(() => { document.querySelector('#later').innerHTML =
+                '<input name="check" id="email-otp">'; }, 380);</script>"""
+        error = '<div class="alert-danger" id="retry">Invalid verification code. Try again.</div>' if invalid else ""
+        if scenario == "expired":
+            error = '<div class="alert-danger">Your verification code has expired.</div>'
+        action = "https://example.invalid/verify" if scenario == "external-code" else "/verify-email-2fa"
+        self.send_page(f"""<!doctype html><html><head><title>{heading}</title></head><body>
+          {nav}<h1>{heading}</h1>{error}<p>{detail}</p>
+          <form id="twofa-form" method="post" action="{action}">
+            <input type="hidden" name="username" value="tester@example.test" />
+            <div style="display:none"><input name="username"><input type="password"></div>
+            {code_field}<button type="submit" id="verify-btn">Verify</button>
+          </form></body></html>""", status=422 if invalid else 200)
+
+    def approve(self, path):
+        self.send_page("", 302, {"Set-Cookie": "approved=yes; Path=/; HttpOnly", "Location": path})
 
     def do_GET(self):
-        parsed = urllib.parse.urlparse(self.path)
-        if parsed.path == "/clientarea.php":
-            if self._is_authed():
-                self._send_html(
-                    200,
-                    """<!doctype html><html><body>
-                    <a href="/logout.php">Logout</a>
-                    <a href="/services">My Services</a>
-                    </body></html>""",
-                )
+        url = urllib.parse.urlparse(self.path)
+        scenario = self.cookie("scenario")
+        if url.path == "/clientarea.php" and "action=products" not in url.query:
+            if self.cookie("approved") == "yes":
+                self.send_page(NAV + "<h1>Welcome back</h1>")
                 return
-            self._send_html(
-                200,
-                """<!doctype html><html><head><title>Client Area</title></head><body>
-                <form method="post" action="/dologin.php">
-                  <input type="hidden" name="token" value="csrf123" />
-                  <input type="text" name="username" />
-                  <input type="password" name="password" />
-                  <input type="submit" id="login" value="Login" />
-                </form>
-                <footer>My Services | Contact Us</footer>
-                </body></html>""",
-            )
+            scenario = urllib.parse.parse_qs(url.query).get("scenario", ["simple"])[0]
+            page = LOGIN
+            if scenario == "captcha":
+                page += '<div class="g-recaptcha">Human check</div>'
+            if scenario == "external":
+                page = page.replace("/dologin.php", "https://example.invalid/login")
+            self.send_page(page, headers={"Set-Cookie": f"scenario={scenario}; Path=/; HttpOnly"})
             return
 
-        if parsed.path == "/services":
-            if not self._is_authed():
-                self._send_html(302, "", {"Location": "/clientarea.php"})
-                return
-            # Standalone Manage Services UI: NO logout.php link, has Back to Client Area + Export CSV
-            self._send_html(
-                200,
-                """<!doctype html><html><head><title>Manage Services</title></head><body>
-                <div>
-                  <a href="/clientarea.php">Back to Client Area</a> |
-                  <a href="/services/export-keys">Export all services with private API keys</a> |
-                  <a href="/clientarea.php?action=products">Old version of this page</a>
-                </div>
-                <table><tr><td>KVM-20G</td><td>Active</td></tr></table>
-                </body></html>""",
-            )
+        if url.path not in ("/services", "/services/export-keys", "/clientarea.php"):
+            self.send_page("Not Found", 404)
             return
-
-        if parsed.path == "/services/export-keys":
-            if not self._is_authed():
-                self._send_html(403, "Forbidden")
-                return
-            # Columns deliberately shuffled (API_KEY first, IS_TERMINATED middle, VEID last)
-            # + row 1 is TERMINATED (must be ignored!), row 2 is ACTIVE (must be picked!).
-            csv_html = """<html><body><pre>API_KEY,HOSTNAME,IS_TERMINATED,PRIMARY_IP,VEID
-private_TerminatedKeyShouldNeverBePicked1234,"old-box, archived",1,198.51.100.9,1111111
-private_ActiveFixtureKey9876543210abcdef,"us-ca, prod-node",0,203.0.113.88,2468135</pre></body></html>"""
-            self._send_html(200, csv_html)
+        if self.cookie("approved") != "yes":
+            self.server.early_requests.append(url.path)
+            self.send_page("Not verified", 403)
             return
-
-        self._send_html(404, "Not Found")
+        self.server.requests[(scenario, url.path)] += 1
+        if url.path == "/services/export-keys":
+            if scenario == "forbidden":
+                self.send_page("Unavailable", 403)
+                return
+            csv = CSV
+            if scenario == "multiple":
+                csv += '\nprivate_AnotherFixtureKey9876543210abcdef,"another",0,,7654321\n,"manual",0,,7162534'
+            if scenario == "malformed":
+                csv = "VEID,API_KEY,IS_TERMINATED\n1234567,,unknown"
+            self.send_page("<html><body><pre>" + csv + "</pre></body></html>")
+            return
+        if scenario == "legacy" and url.path == "/services":
+            self.send_page("Not Found", 404)
+            return
+        export = LINK
+        if scenario == "no-export":
+            export = ""
+        if scenario == "external-export":
+            export = LINK.replace("/services/export-keys", "https://example.invalid/export")
+        if scenario == "form":
+            export = """<form action="/services/export-keys"><input type="hidden" name="format" value="csv">
+                <button type="submit">Export all services with private API keys</button></form>"""
+        self.send_page(f"""<!doctype html><html><head><title>Manage Services</title></head><body>
+          <h1>Manage Services</h1><a href="/clientarea.php">Back to Client Area</a>
+          {export}<div hidden><input autocomplete="one-time-code"></div>
+          <table><tr><td>Example VPS</td><td>Active</td></tr></table>
+          </body></html>""")
 
     def do_POST(self):
-        length = int(self.headers.get("Content-Length", "0"))
-        raw = self.rfile.read(length).decode("utf-8")
-        form = urllib.parse.parse_qs(raw)
-        parsed = urllib.parse.urlparse(self.path)
-
-        if parsed.path == "/dologin.php":
-            user = form.get("username", [""])[0]
-            pwd = form.get("password", [""])[0]
-            if user == "tester@example.com" and pwd == "correct-horse-battery":
-                # Simulate BandwagonHost Email 2FA page WITH hidden username field!
-                self._send_html(
-                    200,
-                    """<!doctype html><html><head><title>Email Verification</title></head><body>
-                    <h3>Verification Code Required</h3>
-                    <p>We have sent a verification code to your email address. Please enter the code below.</p>
-                    <form id="twofa-form" method="post" action="/verify-email-2fa">
-                      <input type="hidden" name="username" value="tester@example.com" />
-                      <input type="text" id="email-otp" name="code" value="" />
-                      <button type="submit" id="verify-btn">Verify</button>
+        form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        scenario = self.cookie("scenario")
+        if self.path == "/dologin.php":
+            self.server.logins[(scenario, form.get("password") == ["fixture-password"])] += 1
+            if form.get("username") != ["tester@example.test"] or form.get("password") != ["fixture-password"]:
+                self.send_page('<div class="alert-danger">Login Details Incorrect</div>' + LOGIN)
+            elif scenario in ("simple", "retry", "delayed", "totp", "cancel", "multiple", "split", "expired", "consent", "external-code"):
+                self.challenge()
+            elif scenario == "spa":
+                self.send_page(NAV + """
+                  <main><h1>Device verification</h1>
+                    <form method="post" action="/verify-email-2fa" onsubmit="event.preventDefault(); complete()">
+                      <input id="email-otp" autocomplete="one-time-code"><button id="verify-btn">Verify</button>
                     </form>
-                    </body></html>""",
-                )
+                  </main>
+                  <script>
+                    async function complete() {
+                        const value = document.getElementById('email-otp').value;
+                        document.querySelector('main').innerHTML = 'Verifying…';
+                        await new Promise(resolve => setTimeout(resolve, 1700));
+                        const response = await fetch('/verify-email-2fa', {method: 'POST', body: 'code=' + value});
+                        if (response.ok) document.querySelector('main').innerHTML = '<h1>Welcome back</h1>';
+                    }
+                  </script>""")
+            elif scenario == "overlay":
+                self.send_page(NAV + """<h1>Welcome back</h1>
+                    <form method="post" action="/verify-email-2fa">
+                        <h2>Device verification</h2>
+                        <input name="code" autocomplete="one-time-code"><button>Verify</button>
+                    </form>
+                    <script>setTimeout(() => document.querySelector('form').remove(), 700);</script>""")
+            elif scenario == "shell":
+                self.send_page('<nav>' + NAV + '</nav><script>history.replaceState({}, "", "/clientarea.php");</script>')
+            elif scenario == "late":
+                self.send_page('<nav>' + NAV + """</nav><main></main>
+                    <script>
+                        history.replaceState({}, "", "/clientarea.php");
+                        setTimeout(() => document.querySelector('main').innerHTML =
+                            '<h2>Verify your device</h2><form method="post" action="/verify-email-2fa">' +
+                            '<input name="verification_code" id="email-otp" autocomplete="one-time-code">' +
+                            '<button id="verify-btn">Verify</button></form>', 850);
+                    </script>""")
+            elif scenario == "logout-only":
+                self.send_page('<a href="/logout.php">Logout</a>')
             else:
-                self._send_html(
-                    200,
-                    """<!doctype html><html><body>
-                    <div class="alert alert-danger">Login Details Incorrect. Please try again.</div>
-                    <form method="post" action="/dologin.php">
-                      <input type="text" name="username" />
-                      <input type="password" name="password" />
-                      <input type="submit" value="Login" />
-                    </form>
-                    </body></html>""",
-                )
+                self.approve("/clientarea.php")
             return
-
-        if parsed.path == "/verify-email-2fa":
-            otp = form.get("code", [""])[0]
-            if otp == "654321":
-                self._send_html(
-                    302,
-                    "",
-                    {
-                        "Set-Cookie": "bwh_session=authed_ok; Path=/; HttpOnly",
-                        "Location": "/services",
-                    },
-                )
+        if self.path == "/verify-email-2fa":
+            if ["654321"] not in form.values() and form.get("digit") != list("654321"):
+                self.challenge(invalid=True)
+            elif scenario == "spa":
+                self.send_page("OK", headers={"Set-Cookie": "approved=yes; Path=/; HttpOnly"})
+            elif scenario == "simple":
+                self.approve("/services")
             else:
-                self._send_html(
-                    200,
-                    """<!doctype html><html><body>
-                    <div class="alert alert-danger">Invalid verification code.</div>
-                    <p>We have sent a verification code to your email address.</p>
-                    <form id="twofa-form" method="post" action="/verify-email-2fa">
-                      <input type="text" id="email-otp" name="code" value="" />
-                      <button type="submit" id="verify-btn">Verify</button>
-                    </form>
-                    </body></html>""",
-                )
+                self.approve("/clientarea.php")
             return
-
-        self._send_html(404, "Not Found")
+        self.send_page("Not Found", 404)
 
 
 def main():
-    binary = sys.argv[1]
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), BWHAuthHandler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server.early_requests = []
+    server.requests = Counter()
+    server.logins = Counter()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        proc = subprocess.run([binary, str(port)], check=False)
-        sys.exit(proc.returncode)
+        args = [sys.argv[1], *sys.argv[2:]]
+        if len(args) > 1:
+            args.append("-IServerFixturePort")
+        proc = subprocess.run([*args, str(server.server_port)], check=False, timeout=150)
+        if server.early_requests:
+            sys.exit("FAIL service requests before verification: " + repr(server.early_requests))
+        if proc.returncode:
+            sys.exit(proc.returncode)
+        if any(count > 1 for (scenario, path), count in server.requests.items() if path == "/services/export-keys"):
+            sys.exit("FAIL repeated a host export")
+        if any(count > 1 for count in server.logins.values()):
+            sys.exit("FAIL repeated a password submission")
+        print("PASS loopback provider observed zero premature service requests, repeated logins or duplicate exports")
     finally:
         server.shutdown()
+        server.server_close()
 
 
 if __name__ == "__main__":

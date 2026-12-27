@@ -16,7 +16,14 @@ struct BandwagonConnectionSheet: View {
     var initialManualMode: Bool = false
     var setup: Setup? = nil
 
-    @StateObject private var webAuth = BandwagonWebAuthCoordinator()
+    @StateObject private var webAuth: BandwagonWebAuthCoordinator
+
+    init(initialManualMode: Bool = false, setup: Setup? = nil,
+         webAuth: @autoclosure @escaping () -> BandwagonWebAuthCoordinator = BandwagonWebAuthCoordinator()) {
+        self.initialManualMode = initialManualMode
+        self.setup = setup
+        _webAuth = StateObject(wrappedValue: webAuth())
+    }
 
     @State private var switchingAccount = false
     @State private var email = ""
@@ -26,12 +33,28 @@ struct BandwagonConnectionSheet: View {
 
     @State private var manualVeid = ""
     @State private var manualApiKey = ""
-    @State private var manualApiBase = "https://api.64clouds.com/v1"
+    @State private var manualApiBase = AppSettings().bwhApiBase
 
     @State private var feedback: SheetVerificationFeedback = .idle
-    @State private var working = false
+    @State private var selectedHost: String?
+    @State private var operation: Task<Void, Never>?
+    @State private var saving = false
 
-    private var isConnected: Bool { model.settings.bwhReady }
+    private var working: Bool {
+        switch webAuth.phase {
+        case .authenticating, .verificationRequired, .ready: return true
+        default: return operation != nil || saving
+        }
+    }
+
+    private var verificationPresented: Binding<Bool> {
+        Binding(
+            get: { webAuth.isTimeoutPaused },
+            set: { shown in if !shown && webAuth.isTimeoutPaused { cancelVerification() } }
+        )
+    }
+
+    private var isConnected: Bool { setup == nil && model.settings.bwhReady }
     private var showsCredentialForm: Bool { !isConnected || switchingAccount }
 
     private var primaryButtonTitle: String {
@@ -73,7 +96,6 @@ struct BandwagonConnectionSheet: View {
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: manualExpanded)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: switchingAccount)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isShowingVerification)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: feedback)
         .onAppear {
             let values = setup?.draft ?? model.settings
@@ -83,12 +105,17 @@ struct BandwagonConnectionSheet: View {
             if initialManualMode {
                 manualExpanded = true
                 switchingAccount = isConnected
-            } else if !isConnected && setup == nil {
-                webAuth.prewarm()
+            }
+        }
+        .sheet(isPresented: verificationPresented) {
+            if let view = webAuth.webView {
+                BandwagonVerificationSheet(login: webAuth, view: view, cancel: cancelVerification)
             }
         }
         .onDisappear {
+            operation?.cancel()
             password = ""
+            manualApiKey = ""
             webAuth.destroySession()
         }
         .onChange(of: webAuth.phase) { _, newPhase in
@@ -96,9 +123,9 @@ struct BandwagonConnectionSheet: View {
         }
     }
 
-    private var isShowingVerification: Bool {
-        if case .verificationRequired = webAuth.phase { return true }
-        return false
+    private func cancelVerification() {
+        webAuth.cancelVerification()
+        feedback = .idle
     }
 
     private func copySanitizedDiagnostic() {
@@ -144,13 +171,12 @@ struct BandwagonConnectionSheet: View {
                     feedback = .idle
                     manualExpanded = false
                     switchingAccount = true
-                    webAuth.prewarm()
                 }
                 .buttonStyle(.borderless)
                 .disabled(working)
 
                 Button("断开", role: .destructive) {
-                    Task { await disconnectService() }
+                    operation = Task { await disconnectService() }
                 }
                 .buttonStyle(.borderless)
                 .disabled(working)
@@ -158,206 +184,228 @@ struct BandwagonConnectionSheet: View {
                 Spacer()
 
                 Button("重连测试") {
-                    Task {
-                        await verifyAndPersist(
-                            veid: model.settings.bwhVeid,
-                            apiKey: model.settings.bwhApiKey,
-                            apiBase: model.settings.bwhApiBase,
-                            closeOnPass: false
-                        )
-                    }
+                    beginVerification(
+                        veid: model.settings.bwhVeid,
+                        apiKey: model.settings.bwhApiKey,
+                        apiBase: model.settings.bwhApiBase,
+                        closeOnPass: false
+                    )
                 }
                 .buttonStyle(.bordered)
                 .disabled(working)
 
                 Button("完成", action: closeSheet)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.glassProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(working)
             }
         }
     }
 
-    // MARK: - Credential Forms
+    // MARK: - Credentials
 
+    @ViewBuilder
     private var credentialForm: some View {
-        VStack(spacing: 20) {
-            if !isShowingVerification {
+        if case .choosingHost(let hosts) = webAuth.phase {
+            hostChooser(hosts)
+        } else {
+            VStack(spacing: 16) {
                 Picker("连接方式", selection: $manualExpanded) {
                     Text("账号登录").tag(false)
                     Text("API 密钥").tag(true)
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
+                .controlSize(.large)
                 .fixedSize()
                 .disabled(working)
-                .onChange(of: manualExpanded) { _, isManual in
+                .onChange(of: manualExpanded) { _, _ in
                     feedback = .idle
-                    if isManual {
-                        password = ""
-                        webAuth.destroySession()
-                    } else if setup == nil {
-                        webAuth.prewarm()
+                    password = ""
+                    webAuth.destroySession()
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    if manualExpanded {
+                        manualApiSection
+                    } else {
+                        ConnectionFieldGroup {
+                            FlatSheetField(label: "邮箱", placeholder: "搬瓦工注册邮箱", text: $email, symbol: "envelope")
+                            FlatSheetField(label: "密码", placeholder: "账号密码", text: $password, isSecure: true, symbol: "lock")
+                        }
                     }
                 }
-            }
-            if manualExpanded {
-                manualApiSection.disabled(working)
-            } else {
-                directLoginSection
-            }
-            if feedback != .idle {
-                SheetInlineFeedbackView(feedback: feedback, onCopyDiagnostic: copySanitizedDiagnostic)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            credentialFooterActions
-        }
-    }
+                .disabled(working)
+                .id(manualExpanded)
 
-    @ViewBuilder
-    private var directLoginSection: some View {
-        if case .verificationRequired(let hint) = webAuth.phase {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(hint)
-                    .font(.callout)
-                    .foregroundStyle(Theme.pillWarningText)
-                    .fixedSize(horizontal: false, vertical: true)
-                BandwagonInlineVerificationWebView(webView: webAuth.webView)
-                    .frame(height: 248)
-                    .clipShape(.rect(cornerRadius: 10))
+                if feedback != .idle {
+                    SheetInlineFeedbackView(feedback: feedback, onCopyDiagnostic: copySanitizedDiagnostic)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else if !manualExpanded {
+                    Text("密码仅用于本次登录。验证后将读取主机列表和 API 密钥。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                credentialFooterActions
             }
-        } else {
-            VStack(alignment: .leading, spacing: 13) {
-                FlatSheetField(label: "邮箱", placeholder: "搬瓦工注册邮箱", text: $email)
-                FlatSheetField(label: "密码", placeholder: "账号密码", text: $password, isSecure: true)
-            }
-            .disabled(working)
         }
     }
 
     private var manualApiSection: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            FlatSheetField(label: "VEID", placeholder: "KiwiVM 中的 VEID", text: $manualVeid)
-            FlatSheetField(label: "API Key", placeholder: "以 private_ 开头的密钥", text: $manualApiKey, isSecure: true)
+        VStack(alignment: .leading, spacing: 10) {
+            ConnectionFieldGroup {
+                FlatSheetField(label: "VEID", placeholder: "KiwiVM 中的主机编号", text: $manualVeid, symbol: "number")
+                FlatSheetField(label: "API Key", placeholder: "以 private_ 开头的密钥", text: $manualApiKey, isSecure: true, symbol: "key")
+            }
             DisclosureGroup("自定义 API 地址", isExpanded: $apiBaseExpanded) {
-                FlatSheetField(label: "API 地址", placeholder: AppSettings().bwhApiBase, text: $manualApiBase)
+                FlatSheetField(label: "API 地址", placeholder: AppSettings().bwhApiBase, text: $manualApiBase, symbol: "network")
                     .padding(.top, 6)
             }
             .font(.callout)
         }
     }
 
-    @ViewBuilder
     private var credentialFooterActions: some View {
-        if isShowingVerification {
-            Button("返回登录") {
-                webAuth.cancelVerification()
-                feedback = .idle
-            }
-            .keyboardShortcut(.cancelAction)
-        } else if let setup {
-            HStack {
-                Button("稍后设置", action: setup.onSkip)
-                    .disabled(working)
+        HStack {
+            if working {
                 Spacer()
+                Button("取消", action: cancelAttempt)
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(saving || webAuth.isTimeoutPaused)
+            } else {
+                if let setup {
+                    Button("稍后设置", action: setup.onSkip)
+                        .buttonStyle(.glass)
+                    Spacer()
+                } else {
+                    Spacer()
+                    Button("取消") {
+                        if isConnected && switchingAccount {
+                            cancelAttempt()
+                            switchingAccount = false
+                        } else {
+                            closeSheet()
+                        }
+                    }
+                    .keyboardShortcut(.cancelAction)
+                }
                 Button(primaryButtonTitle, action: submitPrimary)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.glassProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!primaryEnabled)
             }
-            .controlSize(.large)
-        } else {
-            HStack {
-                Spacer()
-                Button("取消") {
-                    if isConnected && switchingAccount {
-                        password = ""
-                        feedback = .idle
-                        webAuth.destroySession()
-                        switchingAccount = false
-                    } else {
-                        closeSheet()
+        }
+        .controlSize(setup == nil ? .regular : .large)
+    }
+
+    private func hostChooser(_ hosts: [BandwagonHost]) -> some View {
+        let selected = hosts.first { $0.id == selectedHost }
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("选择要连接的主机")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            List(hosts, selection: $selectedHost) { host in
+                HStack(spacing: 10) {
+                    Image(systemName: "server.rack").accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(host.name.isEmpty ? "KiwiVM 主机" : host.name)
+                            .lineLimit(1).truncationMode(.middle)
+                        Text("VEID \(SettingsMasking.maskedVeid(host.id))")
+                            .foregroundStyle(.secondary).font(.caption).monospacedDigit()
+                    }
+                    Spacer()
+                    if !host.hasKey {
+                        Text("需填写密钥").font(.callout).foregroundStyle(.secondary)
                     }
                 }
-                .keyboardShortcut(.cancelAction)
-                .disabled(working)
-                Button(primaryButtonTitle, action: submitPrimary)
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!primaryEnabled)
+                .padding(.vertical, 3)
+                .tag(host.id)
             }
+            .listStyle(.inset)
+            .frame(height: min(174, CGFloat(hosts.count) * 52 + 12))
+            .clipShape(.rect(cornerRadius: 10))
+            .accessibilityLabel("在用主机")
+            if selected?.hasKey == false {
+                Text("官网未提供这台主机的 API 密钥。可从 KiwiVM 复制密钥后手动连接。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Button("返回登录", action: cancelAttempt)
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button(selected?.hasKey == false ? "填写 API 密钥" : "连接主机") {
+                    useService(id: selectedHost)
+                }
+                .buttonStyle(.glassProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(selected == nil)
+            }
+            .controlSize(setup == nil ? .regular : .large)
         }
     }
 
-    // MARK: - Actions
+    // MARK: - Submission
 
     private func submitPrimary() {
         guard primaryEnabled else { return }
-        if manualExpanded {
-            let cleanVeid = manualVeid.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleanKey = manualApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleanBase = manualApiBase.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let setup {
-                // Manual setup also works offline, as in the original wizard.
-                var updated = setup.draft
-                updated.bwhVeid = cleanVeid
-                updated.bwhApiKey = cleanKey
-                updated.bwhApiBase = cleanBase.isEmpty ? AppSettings().bwhApiBase : cleanBase
-                setup.onNext(updated)
-                return
-            }
-            Task {
-                await verifyAndPersist(
-                    veid: cleanVeid,
-                    apiKey: cleanKey,
-                    apiBase: cleanBase.isEmpty ? "https://api.64clouds.com/v1" : cleanBase,
-                    closeOnPass: true
-                )
-            }
-        } else {
-            working = true
-            feedback = .running("正在登录搬瓦工官网…")
+        if !manualExpanded {
+            feedback = .running("正在连接搬瓦工…")
             webAuth.startLogin(email: email, password: &password)
+            return
         }
+
+        let veid = manualVeid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = manualApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let address = manualApiBase.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = address.isEmpty ? AppSettings().bwhApiBase : address
+        if let setup {
+            // Keep manual setup available offline.
+            var updated = setup.draft
+            updated.bwhVeid = veid
+            updated.bwhApiKey = key
+            updated.bwhApiBase = base
+            setup.onNext(updated)
+            return
+        }
+        beginVerification(veid: veid, apiKey: key, apiBase: base)
     }
 
     private func handleWebAuthPhase(_ phase: BandwagonWebAuthCoordinator.Phase) {
         switch phase {
-        case .idle:
-            break
-        case .authenticating(let step):
-            working = true
-            feedback = .running(step)
-        case .verificationRequired:
-            working = false
+        case .idle: break
+        case .authenticating(let step): feedback = .running(step)
+        case .verificationRequired: feedback = .running("正在等待官网验证…")
+        case .choosingHost(let hosts):
+            selectedHost = hosts.count == 1 ? hosts.first?.id : nil
             feedback = .idle
-        case .extracted(let veid, let apiKey):
-            password = ""
-            Task {
-                await verifyAndPersist(
-                    veid: veid,
-                    apiKey: apiKey,
-                    apiBase: manualApiBase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ? "https://api.64clouds.com/v1"
-                        : manualApiBase.trimmingCharacters(in: .whitespacesAndNewlines),
-                    closeOnPass: true
-                )
-            }
-        case .failed(let reason):
-            password = ""
-            working = false
-            feedback = .failed(reason)
+        case .ready: useService()
+        case .failed(let reason): feedback = .failed(reason)
         }
     }
 
-    private func verifyAndPersist(
-        veid: String,
-        apiKey: String,
-        apiBase: String,
-        closeOnPass: Bool
-    ) async {
-        working = true
-        feedback = .running("正在验证 API 连通性…")
+    private func useService(id: String? = nil) {
+        guard let selection = webAuth.takeService(id: id) else { return }
+        selectedHost = nil
+        // Account login never forwards the selected key to a previous manual endpoint.
+        let base = AppSettings().bwhApiBase
+        guard let key = selection.apiKey else {
+            manualVeid = selection.host.id
+            manualApiKey = ""
+            manualApiBase = base
+            manualExpanded = true
+            return
+        }
+        beginVerification(veid: selection.host.id, apiKey: key, apiBase: base)
+    }
+
+    private func beginVerification(veid: String, apiKey: String, apiBase: String, closeOnPass: Bool = true) {
+        guard operation == nil else { return }
+        feedback = .running("正在确认主机连接…")
         var candidate = setup?.draft ?? model.settings
         candidate.bwhVeid = veid
         candidate.bwhApiKey = apiKey
@@ -365,61 +413,69 @@ struct BandwagonConnectionSheet: View {
         candidate.xuiApiToken = ""
         candidate.xuiTwoFactor = ""
 
-        let started = ContinuousClock.now
-        do {
-            _ = try await BWHClient.fetch(candidate)
-            if let setup {
-                working = false
-                webAuth.destroySession()
-                setup.onNext(candidate)
-                return
+        operation = Task {
+            let started = ContinuousClock.now
+            do {
+                try await BWHClient.verifyConnection(candidate)
+                try Task.checkCancellation()
+                if let setup {
+                    operation = nil
+                    setup.onNext(candidate)
+                    return
+                }
+                let elapsed = ContinuousClock.now - started
+                let ms = max(1, Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000))
+                if closeOnPass {
+                    saving = true
+                    let didSave = await model.saveSettings(candidate)
+                    saving = false
+                    guard !Task.isCancelled else { return }
+                    if didSave {
+                        dismiss()
+                    } else {
+                        feedback = .failed("未能保存连接，请检查本机配置目录的写入权限。")
+                    }
+                } else {
+                    feedback = .passed(milliseconds: ms)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                feedback = .failed(BWHError.safeMessage(error))
             }
-            let elapsed = ContinuousClock.now - started
-            let ms = max(1, Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000))
-            let didSave = await model.saveSettings(candidate)
-            working = false
-            guard didSave else {
-                feedback = .failed("凭证无法写入本机钥匙串或配置文件，请检查目录权限。")
-                return
-            }
-            password = ""
-            webAuth.destroySession()
-            feedback = .passed(milliseconds: ms)
-            if closeOnPass {
-                try? await Task.sleep(for: .milliseconds(420))
-                dismiss()
-            }
-        } catch {
-            working = false
-            feedback = .failed(BWHError.safeMessage(error))
+            operation = nil
         }
     }
 
+    private func cancelAttempt() {
+        guard !saving else { return }
+        operation?.cancel()
+        operation = nil
+        password = ""
+        selectedHost = nil
+        feedback = .idle
+        webAuth.destroySession()
+    }
+
     private func disconnectService() async {
-        guard !working else { return }
-        working = true
-        feedback = .running("正在清除本机凭证…")
+        saving = true
+        feedback = .running("正在移除本机连接…")
         var cleared = model.settings
         cleared.bwhVeid = ""
         cleared.bwhApiKey = ""
         cleared.xuiApiToken = ""
         cleared.xuiTwoFactor = ""
         let didSave = await model.saveSettings(cleared)
-        working = false
+        saving = false
+        operation = nil
         if didSave {
-            password = ""
-            manualVeid = ""
-            manualApiKey = ""
-            webAuth.destroySession()
-            dismiss()
+            closeSheet()
         } else {
-            feedback = .failed("断开失败，无法更新本机设置文件。")
+            feedback = .failed("未能断开连接，请检查本机配置目录的写入权限。")
         }
     }
 
     private func closeSheet() {
-        password = ""
-        webAuth.destroySession()
+        cancelAttempt()
         dismiss()
     }
 }

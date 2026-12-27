@@ -114,6 +114,7 @@ python3 Tests/http_fixture.py "$OUT/http"
 
 "$SWIFTC" "${ARGS[@]}" -parse-as-library \
   "${COMMON[@]}" \
+  Sources/iServer/Views/Pages/Settings/BandwagonLoginPage.swift \
   Sources/iServer/Views/Pages/Settings/BandwagonWebAuthCoordinator.swift \
   Tests/BandwagonAuthRegression.swift -o "$OUT/bwh-auth-regression"
 python3 Tests/bwh_auth_fixture.py "$OUT/bwh-auth-regression"

@@ -11,6 +11,8 @@ struct UICompositionRegression {
         let settingsMasking = try source("Sources/iServer/Views/Pages/Settings/SettingsMasking.swift")
         let flatSheetField = try source("Sources/iServer/Views/Pages/Settings/FlatSheetField.swift")
         let bwhWebAuth = try source("Sources/iServer/Views/Pages/Settings/BandwagonWebAuthCoordinator.swift")
+        let loginPage = try source("Sources/iServer/Views/Pages/Settings/BandwagonLoginPage.swift")
+        let verificationSheet = try source("Sources/iServer/Views/Pages/Settings/BandwagonVerificationSheet.swift")
         let csvParser = try source("Sources/iServer/Models/BandwagonCSVExportParser.swift")
         let diagnostics = try source("Sources/iServer/Models/ConnectionDiagnostics.swift")
         let bwhSheet = try source("Sources/iServer/Views/Pages/Settings/BandwagonConnectionSheet.swift")
@@ -76,20 +78,31 @@ struct UICompositionRegression {
         // 4. Header-mapped CSV extraction, Email 2FA timeout pause/resume, sleep/wake recovery, and sanitized diagnostics
         require(
             bwhWebAuth.contains("WKWebsiteDataStore.nonPersistent()") &&
-            bwhWebAuth.contains("func prewarm()") &&
+            bwhWebAuth.contains("view === webView") &&
+            bwhWebAuth.contains("pageTask?.cancel()") &&
             bwhWebAuth.contains("func destroySession()") &&
-            bwhWebAuth.contains("wipeTransientSecrets()") &&
+            bwhWebAuth.contains("credentials = nil") &&
+            bwhWebAuth.contains("services.removeAll()") &&
             bwhWebAuth.contains("case verificationRequired") &&
-            bwhWebAuth.contains("pauseTimeoutForVerification()") &&
-            bwhWebAuth.contains("resumeTimeoutIfPaused()") &&
-            bwhWebAuth.contains("isVisibleInput") &&
+            bwhWebAuth.contains("if isTimeoutPaused { armTimeout() }") &&
+            bwhWebAuth.contains("case choosingHost") &&
+            bwhSheet.contains(".sheet(isPresented: verificationPresented)") &&
+            bwhSheet.contains("BandwagonVerificationSheet(login: webAuth, view: view") &&
+            bwhSheet.contains("BWHClient.verifyConnection") &&
+            verificationSheet.contains("NSViewRepresentable") && verificationSheet.contains("WKWebView") &&
+            verificationSheet.contains(".textContentType(.oneTimeCode)") &&
+            verificationSheet.contains("login.submitCode(&input)") &&
+            verificationSheet.contains(".glassEffect(.regular") &&
+            verificationSheet.contains(".buttonStyle(.glassProminent)") &&
+            loginPage.contains("one-time-code") && loginPage.contains("device verification") &&
+            loginPage.contains("getClientRects()") && loginPage.contains("mode: 'same-origin'") &&
             bwhWebAuth.contains("BandwagonCSVExportParser.parse") &&
-            bwhWebAuth.contains("'/services'") &&
-            bwhWebAuth.contains("'/clientarea.php?action=products'") &&
+            bwhWebAuth.contains("\"/services\"") &&
+            bwhWebAuth.contains("\"/clientarea.php?action=products\"") &&
             !bwhWebAuth.contains("clientarea.php?action=services") &&
             !bwhWebAuth.contains("cols[4]") &&
             csvParser.contains("requiredColumns = [\"VEID\", \"IS_TERMINATED\", \"API_KEY\"]") &&
-            csvParser.contains("case activeServiceMissingAPIKey") &&
+            csvParser.contains("case active([BandwagonService])") &&
             csvParser.contains("case unexpectedHeader") &&
             diagnostics.contains("static func redact(") &&
             appModel.contains("NSWorkspace.didWakeNotification") &&
@@ -291,9 +304,10 @@ struct UICompositionRegression {
         let romanField = try source("Sources/iServer/Views/Components/RomanCredentialField.swift")
         require(
             flatSheetField.contains("RomanCredentialField(") &&
-            romanField.contains("field.isBezeled = true") && romanField.contains("field.focusRingType = .default") &&
+            flatSheetField.contains("GlassEffectContainer(") && flatSheetField.contains("GlassFieldFocus(") &&
+            flatSheetField.contains(".focused($focused)") && romanField.contains("field.isEnabled = context.environment.isEnabled") &&
             romanField.contains("NSSecureTextField(") && romanField.contains("RomanInputPolicy.apply(to: field)"),
-            "Credentials retain Roman input, the native focus ring and secure password controls"
+            "Credentials retain Roman input, visible glass focus and native secure password controls"
         )
         require(
             onboarding.contains("BandwagonConnectionSheet(") && onboarding.contains("PanelConnectionFields(") &&

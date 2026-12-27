@@ -1,19 +1,66 @@
 import SwiftUI
 
-/// Use the AppKit field's own bezel, selection and keyboard focus ring.
+struct ConnectionFieldGroup<Fields: View>: View {
+    @ViewBuilder let fields: Fields
+
+    var body: some View {
+        GlassEffectContainer(spacing: 6) {
+            VStack(spacing: 10) { fields }
+        }
+    }
+}
+
+/// The focus indicator follows the glass outline instead of the inner text rect.
+struct GlassFieldFocus: View {
+    let focused: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        if focused {
+            Capsule().strokeBorder(.tint, lineWidth: contrast == .increased ? 3 : 2)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
 struct FlatSheetField: View {
     let label: String
     let placeholder: String
     @Binding var text: String
     var isSecure: Bool = false
+    var symbol: String
+    @FocusState private var focused: Bool
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
+            Image(systemName: symbol)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(focused ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .frame(width: 18)
+                .accessibilityHidden(true)
             Text(label)
-                .frame(width: 68, alignment: .trailing)
-            RomanCredentialField(label, text: $text, placeholder: placeholder, isSecure: isSecure)
-                .frame(maxWidth: .infinity)
+                .font(.body.weight(.medium))
+                .frame(width: 56, alignment: .leading)
+            ZStack(alignment: .leading) {
+                if text.isEmpty {
+                    Text(placeholder)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                RomanCredentialField(label, text: $text, isSecure: isSecure)
+                    .frame(maxWidth: .infinity)
+                    .focused($focused)
+                    .privacySensitive()
+            }
         }
+        .padding(.horizontal, 16)
+        .frame(height: 42)
+        .glassEffect(.regular, in: .capsule)
+        .overlay { GlassFieldFocus(focused: focused) }
+        .contentShape(.capsule)
+        .onTapGesture { focused = true }
     }
 }
 

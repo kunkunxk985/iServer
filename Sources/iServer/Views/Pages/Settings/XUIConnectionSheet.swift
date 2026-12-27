@@ -60,7 +60,7 @@ struct XUIConnectionSheet: View {
                     .disabled(working)
 
                     Button("验证并连接", action: verifyAndConnect)
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.glassProminent)
                         .keyboardShortcut(.defaultAction)
                         .disabled(!primaryEnabled)
                 }
@@ -137,7 +137,7 @@ struct XUIConnectionSheet: View {
                 .disabled(working)
 
                 Button("完成") { dismiss() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.glassProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(working)
             }

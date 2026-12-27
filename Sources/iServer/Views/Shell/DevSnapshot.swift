@@ -83,8 +83,8 @@ enum DevSnapshot {
         return true
     }
 
-    private static func capture(to url: URL) async {
-        guard let window = mainWindow else {
+    static func capture(to url: URL, window target: NSWindow? = nil) async {
+        guard let window = target ?? mainWindow else {
             NSLog("DevSnapshot: no window to capture (\(NSApp.windows.count) windows)")
             return
         }
