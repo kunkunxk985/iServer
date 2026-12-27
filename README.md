@@ -1,0 +1,67 @@
+# iServer
+
+在 Mac 上查看搬瓦工 VPS 的流量余量、下次重置日期和服务器状态，管理 3X-UI 客户端。iServer 使用 SwiftUI、AppKit 和 Swift Charts，窗口、侧边栏、工具栏和表格都使用 macOS 原生控件。
+
+**[下载 iServer 0.1.0](https://github.com/kunkunxk985/iServer/releases/download/v0.1.0/iServer-0.1.0-macOS.dmg)** · [版本说明与校验文件](https://github.com/kunkunxk985/iServer/releases/latest) · macOS 26 或更高版本 · Apple 芯片
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="Docs/Images/overview-dark.png">
+  <img src="Docs/Images/overview.png" alt="iServer 总览，使用示例数据展示剩余流量、近七天用量、客户端排行和服务器状态">
+</picture>
+
+## 日常使用
+
+- **总览**显示本月还剩多少流量，按近七天用量估算重置时的余额。菜单栏也能查看进度。
+- **服务器**展示流量趋势、内存和磁盘占用。无法连接搬瓦工时，可查看代理诊断提示。
+- **客户端**支持按在线、预警和停用状态筛选，按用量或到期时间排序。打开详情可以复制订阅链接、查看二维码、编辑限额和到期时间，或重置流量。
+
+## 安装和更新
+
+1. 下载 DMG，打开后将 **iServer** 拖入「应用程序」。安装包使用临时签名，未经 Apple 公证。
+2. 启动 iServer，按引导连接搬瓦工或 3X-UI，也可在「设置 → 连接」中管理账号。
+3. 在「设置 → 软件更新」中检查更新或调整自动更新。应用内安装更新要求应用位于 `/Applications/iServer.app`。
+
+**从 Bandwagon 迁移**时，先退出旧应用，再手动安装 iServer。iServer 沿用已有设置和缓存。旧应用不会自动升级至 0.1.0，请勿同时运行两个版本。
+
+如需核对安装包，请将 DMG 和同名的 `.sha256` 文件下载到同一目录，在该目录中执行以下命令。
+
+```bash
+shasum -a 256 -c iServer-0.1.0-macOS.dmg.sha256
+```
+
+## 快捷键
+
+| 操作 | 快捷键 |
+| --- | --- |
+| 总览、服务器、客户端 | ⌘1、⌘2、⌘3 |
+| 展开或收起侧边栏 | ⌃⌘S |
+| 打开设置、保存设置 | ⌘,、⌘S |
+| 查找客户端、快速跳转 | ⌘F、⌘K |
+| 刷新 | ⌘R |
+| 打开客户端详情 | 回车、⌘I 或双击 |
+| 切换详情中的客户端 | ↑、↓ |
+| 取消编辑或关闭详情 | Esc |
+
+## 本机数据
+
+配置目录保留为 `~/Library/Application Support/Bandwagon/`，方便从旧应用迁移。
+
+- `settings.json` 会以明文保存连接信息，包括 API Key 和面板密码。应用将目录权限设为 `0700`，文件权限设为 `0600`。请勿公开此文件。
+- `cache.json` 保存上次成功获取的数据快照。
+- `BandwagonCredentialBridge` 是可选的钥匙串同步辅助程序。现有签名版本要求 macOS 27 或更高版本，主应用仍可通过 `settings.json` 加载配置。
+
+## 本地构建
+
+使用支持 macOS 26 的 SDK 和 Swift 6.2 或更高版本。项目没有第三方 Swift 包依赖。
+
+```bash
+./scripts/test.sh
+./scripts/package-release.sh
+open .build/Release/iServer.app
+```
+
+打包命令在 `.build/Release/` 下生成应用、DMG 和校验文件，不会改动「应用程序」中的版本。`./scripts/test-window.sh` 可在已登录的 Mac 桌面上用示例数据检查真实窗口和快捷键。
+
+版本号和构建号由 [Info.plist](packaging/Info.plist) 定义。发布前更新这两个字段，在 `Docs/ReleaseNotes/` 添加同版本号的 Markdown 文件。推送对应的 `vX.Y.Z` 标签后，GitHub Actions 会核对版本并打包发布。
+
+[项目结构](Docs/STRUCTURE.md) · [界面设计](Docs/DESIGN.md) · [工程约定](Docs/DECISIONS.md) · [连接排查](Docs/TROUBLESHOOTING.md)

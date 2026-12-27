@@ -1,0 +1,12 @@
+.DS_Store
+
+# SwiftPM build output.
+.build/
+
+# Python cache from Tests/http_fixture.py and scripts/verify-credential-bridge-acl.py.
+__pycache__/
+*.pyc
+
+# Secrets never live in the repo: local settings (including credentials) are in
+# ~/Library/Application Support/Bandwagon/settings.json on the user's Mac.
+.env
