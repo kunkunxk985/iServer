@@ -29,7 +29,6 @@ enum Theme {
     static let insetSurface = Color.primary.opacity(0.05)
     static let rowHover = Color.primary.opacity(0.055)
     static let sidebarSelection = accent.opacity(0.12)
-    static let sidebarNeutralSelection = Color.primary.opacity(0.09)
     static let sheetFieldFill = insetSurface
     static let subtleButtonFill = insetSurface
 

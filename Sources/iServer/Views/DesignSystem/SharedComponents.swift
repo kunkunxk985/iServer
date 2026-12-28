@@ -30,6 +30,20 @@ extension View {
     }
 }
 
+/// Keep pointer feedback local to a single row. Moving over a scrolled
+/// list must not change its keyboard selection or recompute the results.
+struct RowHighlight: ViewModifier {
+    var selected = false
+    @State private var hovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(selected ? Theme.sidebarSelection : (hovered ? Theme.rowHover : Color.clear),
+                        in: .rect(cornerRadius: 8))
+            .onHover { hovered = $0 }
+    }
+}
+
 struct PanelHeader<Trailing: View>: View {
     var title: String
     var subtitle: String? = nil

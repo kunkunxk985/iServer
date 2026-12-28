@@ -137,6 +137,19 @@ extension Client {
         onlineUnknown && (state == .online || state == .idle) ? "未知" : state.title
     }
 
+    func statusDescription(onlineUnknown: Bool) -> String {
+        switch state {
+        case .warn:
+            let reason = expiryWarning ?? quotaPercentText.map { "配额已用 \($0)" } ?? "用量预警"
+            let presence = onlineUnknown ? "在线状态未知" : (isConnected ? "在线" : "离线")
+            return "\(presence)，\(reason)"
+        case .off:
+            return enable == false ? "已停用" : "已于 \(expiryLabel()) 到期"
+        case .online, .idle:
+            return onlineUnknown ? "在线状态未知" : state.title
+        }
+    }
+
     /// A recent timestamp is still useful if the live presence list is unavailable.
     func activityRecord(onlineUnknown: Bool) -> Client {
         guard onlineUnknown else { return self }
@@ -154,6 +167,7 @@ struct ClientStatusLabel: View {
     var body: some View {
         let uncertain = onlineUnknown && (client.state == .online || client.state == .idle)
         let title = client.statusTitle(onlineUnknown: onlineUnknown)
+        let detail = client.statusDescription(onlineUnknown: onlineUnknown)
         let tone: PillTone = uncertain || client.state == .off ? .neutral : client.state.pillTone
         HStack(spacing: 6) {
             Circle().fill(tone.color).frame(width: 6, height: 6)
@@ -163,6 +177,7 @@ struct ClientStatusLabel: View {
                 .lineLimit(1)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("状态，\(title)")
+        .help(detail)
+        .accessibilityLabel(client.state == .warn ? "预警，\(detail)" : "状态，\(detail)")
     }
 }

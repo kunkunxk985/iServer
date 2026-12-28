@@ -9,7 +9,7 @@ struct QuickSwitcherView: View {
     @Binding var selectedTab: ContentView.Tab
 
     @State private var query = ""
-    @State private var selectionIndex = 0
+    @State private var selectedID: Entry.ID?
     @State private var copiedID: String?
     @FocusState private var fieldFocused: Bool
 
@@ -23,13 +23,22 @@ struct QuickSwitcherView: View {
             case .command(let id, _, _, _, _, _): "cmd:\(id)"
             }
         }
+
+        var isCommand: Bool {
+            if case .command = self { return true }
+            return false
+        }
     }
 
     private var onlineUnknown: Bool { model.overview.xui?.onlineUnknown == true }
 
+    private func showClients(_ filter: ClientFilter) {
+        model.resetClientList(to: filter)
+        selectedTab = .clients
+    }
+
     private var entries: [Entry] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let q = trimmed.lowercased()
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let commands: [Entry] = [
             .command(id: "overview", title: "前往总览", subtitle: "查看套餐余量和用量排行", icon: "square.grid.2x2", shortcut: "⌘1") {
@@ -39,18 +48,18 @@ struct QuickSwitcherView: View {
                 selectedTab = .vps
             },
             .command(id: "clients-all", title: "前往客户端（全部）", subtitle: "浏览与排序所有客户端", icon: "person.2", shortcut: "⌘3") {
-                model.clientListFilter = "全部"
-                selectedTab = .clients
+                showClients(.all)
             },
             .command(id: "clients-online", title: "筛选\(ClientFilter.online.title(onlineUnknown: onlineUnknown))客户端",
                      subtitle: onlineUnknown ? "在线状态未知，根据最近活动时间筛选" : "只看当前正在连接的客户端",
                      icon: onlineUnknown ? "clock" : "dot.radiowaves.left.and.right", shortcut: nil) {
-                model.clientListFilter = "在线"
-                selectedTab = .clients
+                showClients(.online)
             },
             .command(id: "clients-warn", title: "筛选预警客户端", subtitle: "查看接近配额上限或即将过期的客户端", icon: "exclamationmark.triangle", shortcut: nil) {
-                model.clientListFilter = "预警"
-                selectedTab = .clients
+                showClients(.warn)
+            },
+            .command(id: "clients-off", title: "筛选已停用客户端", subtitle: "查看已停用或已过期的客户端", icon: "pause.circle", shortcut: nil) {
+                showClients(.off)
             },
             .command(id: "refresh", title: "立即刷新数据", subtitle: "更新服务器和客户端数据", icon: "arrow.clockwise", shortcut: "⌘R") {
                 Task { await model.load() }
@@ -71,38 +80,59 @@ struct QuickSwitcherView: View {
                 }
                 .prefix(6)
                 .map(Entry.client)
-            return prioritized + Array(commands.prefix(5))
+            return prioritized + commands
         }
 
-        let matchedClients = allClients.filter { client in
-            client.name.lowercased().contains(q) ||
-            (client.email?.lowercased().contains(q) ?? false) ||
-            (client.inbound?.lowercased().contains(q) ?? false) ||
-            (client.protocol?.lowercased().contains(q) ?? false) ||
-            client.statusTitle(onlineUnknown: onlineUnknown).lowercased().contains(q)
+        let matchedClients = allClients.lazy.filter { client in
+            client.matchesSearch(q) ||
+            client.statusTitle(onlineUnknown: onlineUnknown).localizedCaseInsensitiveContains(q)
         }
         .prefix(10)
         .map(Entry.client)
 
         let matchedCommands = commands.filter { entry in
             guard case let .command(_, title, subtitle, _, _, _) = entry else { return false }
-            return title.lowercased().contains(q) || subtitle.lowercased().contains(q)
+            return title.localizedCaseInsensitiveContains(q) || subtitle.localizedCaseInsensitiveContains(q)
         }
 
-        return matchedClients + matchedCommands
+        // An explicit scope should open that list, even with many matching rows.
+        if ClientFilter(rawValue: q) != nil || q == "已停用" || q == "最近活跃" {
+            return matchedCommands + matchedClients
+        }
+        return Array(matchedClients) + matchedCommands
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            searchBar
-            Divider()
-            resultsList
-            Divider()
-            footerHints
+        let items = entries
+        let index = items.firstIndex { $0.id == selectedID } ?? 0
+        ScrollViewReader { proxy in
+            VStack(alignment: .leading, spacing: 0) {
+                searchBar
+                Divider()
+                resultsList(items, selected: index)
+                Divider()
+                footerHints
+            }
+            .onChange(of: query) { _, _ in
+                selectedID = nil
+                if let first = items.first { proxy.scrollTo(first.id, anchor: .top) }
+            }
+            .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                guard !items.isEmpty else { return .handled }
+                let delta = press.key == .upArrow ? -1 : 1
+                let next = items[(index + delta + items.count) % items.count]
+                selectedID = next.id
+                proxy.scrollTo(next.id)
+                return .handled
+            }
+            .onKeyPress(.return) {
+                if !items.isEmpty { activate(items[index]) }
+                return .handled
+            }
         }
         .frame(width: Theme.quickSwitcherWidth)
         .onAppear {
-            selectionIndex = 0
+            selectedID = nil
             fieldFocused = true
             Task { @MainActor in
                 fieldFocused = true
@@ -114,27 +144,8 @@ struct QuickSwitcherView: View {
         .onDisappear {
             model.quickSwitcherFocused = false
         }
-        .onChange(of: query) { _, _ in
-            selectionIndex = 0
-        }
         .onKeyPress(.escape) {
             dismiss()
-            return .handled
-        }
-        .onKeyPress(.upArrow) {
-            let count = entries.count
-            guard count > 0 else { return .handled }
-            selectionIndex = (selectionIndex - 1 + count) % count
-            return .handled
-        }
-        .onKeyPress(.downArrow) {
-            let count = entries.count
-            guard count > 0 else { return .handled }
-            selectionIndex = (selectionIndex + 1) % count
-            return .handled
-        }
-        .onKeyPress(.return) {
-            activateSelected()
             return .handled
         }
     }
@@ -152,6 +163,7 @@ struct QuickSwitcherView: View {
             if !query.isEmpty {
                 Button {
                     query = ""
+                    fieldFocused = true
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 14))
@@ -175,8 +187,7 @@ struct QuickSwitcherView: View {
     }
 
     @ViewBuilder
-    private var resultsList: some View {
-        let items = entries
+    private func resultsList(_ items: [Entry], selected: Int) -> some View {
         if items.isEmpty {
             VStack(spacing: 6) {
                 Text("没有找到匹配项")
@@ -188,32 +199,25 @@ struct QuickSwitcherView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 28)
         } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                            row(for: item, index: index, active: index == clampedSelection(count: items.count))
-                                .id(item.id)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        if index > 0, item.isCommand != items[index - 1].isCommand {
+                            Divider().padding(.horizontal, 8).padding(.vertical, 4)
                         }
-                    }
-                    .padding(8)
-                }
-                .frame(maxHeight: 340)
-                .onChange(of: selectionIndex) { _, next in
-                    if next >= 0, next < items.count {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
-                            proxy.scrollTo(items[next].id, anchor: .center)
-                        }
+                        row(for: item, active: index == selected)
+                            .id(item.id)
                     }
                 }
+                .padding(8)
             }
+            .frame(maxHeight: 340)
         }
     }
 
-    private func row(for item: Entry, index: Int, active: Bool) -> some View {
+    private func row(for item: Entry, active: Bool) -> some View {
         HStack(spacing: 10) {
             Button {
-                selectionIndex = index
                 activate(item)
             } label: {
                 HStack(spacing: 10) {
@@ -267,6 +271,7 @@ struct QuickSwitcherView: View {
             }
             .buttonStyle(.plain)
             .focusEffectDisabled()
+            .accessibilityAddTraits(active ? .isSelected : [])
 
             if case .client(let client) = item, client.subId?.isEmpty == false {
                 let isCopied = copiedID == client.id
@@ -294,13 +299,7 @@ struct QuickSwitcherView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(
-            active ? Theme.sidebarNeutralSelection : Color.clear,
-            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-        )
-        .onHover { hovering in
-            if hovering { selectionIndex = index }
-        }
+        .modifier(RowHighlight(selected: active))
     }
 
     private var footerHints: some View {
@@ -340,17 +339,6 @@ struct QuickSwitcherView: View {
         if let inbound = client.inbound, !inbound.isEmpty { parts.append(inbound) }
         if let warning = client.expiryWarning { parts.append(warning) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    private func clampedSelection(count: Int) -> Int {
-        guard count > 0 else { return 0 }
-        return min(max(0, selectionIndex), count - 1)
-    }
-
-    private func activateSelected() {
-        let items = entries
-        guard !items.isEmpty else { return }
-        activate(items[clampedSelection(count: items.count)])
     }
 
     private func activate(_ item: Entry) {

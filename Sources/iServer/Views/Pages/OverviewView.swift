@@ -180,7 +180,7 @@ struct OverviewView: View {
             HStack(alignment: .top, spacing: layout.gap) {
                 traffic(history, layout: layout)
                 topClientsCard(clients, layout: layout)
-                    .frame(minHeight: layout.wide ? nil : 250, alignment: .topLeading)
+                    .frame(minHeight: layout.wide ? nil : 250, maxHeight: .infinity, alignment: .topLeading)
                     .dashboardPanel(inset: layout.inset)
                     .frame(width: layout.wide ? layout.rankingWidth : nil)
             }
@@ -200,10 +200,24 @@ struct OverviewView: View {
     }
 
     private func topClientsCard(_ clients: [Client], layout: DashboardLayout, standalone: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+        let peak = layout.wide ? clients.compactMap(\.used).max() ?? 0 : 0
+        let barWidth = layout.rankingWidth * 0.28
+        return VStack(alignment: .leading, spacing: 7) {
             PanelHeader(title: "用量排行") {
+                if peak > 0 {
+                    HStack(spacing: 6) {
+                        Circle().fill(Theme.chartDownload).frame(width: 7, height: 7)
+                        Text("下载")
+                        Circle().fill(Theme.chartUpload).frame(width: 7, height: 7)
+                        Text("上传")
+                    }
+                    .font(Theme.label)
+                    .foregroundStyle(Theme.secondaryText)
+                    .padding(.trailing, 8)
+                    .help("条形长度按本榜最高用量折算，悬停可查看下载和上传用量")
+                }
                 PanelLink(title: "全部客户端") {
-                    model.clientListFilter = "全部"
+                    model.resetClientList()
                     selectedTab = .clients
                 }
             }
@@ -211,20 +225,20 @@ struct OverviewView: View {
             if standalone && layout.wide && clients.count > 1 {
                 let midpoint = (clients.count + 1) / 2
                 HStack(alignment: .top, spacing: layout.gap) {
-                    rankingRows(clients[..<midpoint], spacing: 6)
+                    rankingRows(clients[..<midpoint], spacing: 6, peak: peak, barWidth: barWidth)
                     Divider()
-                    rankingRows(clients[midpoint...], spacing: 6)
+                    rankingRows(clients[midpoint...], spacing: 6, peak: peak, barWidth: barWidth)
                 }
             } else {
-                rankingRows(clients[...], spacing: layout.wide ? 6 : 0)
+                rankingRows(clients[...], spacing: layout.wide ? 6 : 0, peak: peak, barWidth: barWidth)
             }
         }
     }
 
-    private func rankingRows(_ clients: ArraySlice<Client>, spacing: CGFloat) -> some View {
+    private func rankingRows(_ clients: ArraySlice<Client>, spacing: CGFloat, peak: Int, barWidth: CGFloat) -> some View {
         VStack(spacing: spacing) {
             ForEach(Array(clients.enumerated()), id: \.element.id) { index, client in
-                TopClientRow(rank: clients.startIndex + index + 1, client: client)
+                TopClientRow(rank: clients.startIndex + index + 1, client: client, peak: peak, barWidth: barWidth)
             }
         }
     }
@@ -239,11 +253,22 @@ struct OverviewView: View {
                 }
                 PanelLink(title: "查看详情") { selectedTab = .vps }
             }
-            if layout.wide, let host = model.overview.bwh?.hostname, !host.isEmpty {
-                Label(host, systemImage: "server.rack")
-                    .font(.title3.weight(.medium))
-                    .lineLimit(1)
-                    .help(host)
+            if layout.wide, let server = model.overview.bwh, let host = server.hostname, !host.isEmpty {
+                let info = [server.os, server.vmType?.uppercased(), server.node].compactMap { $0 }
+                    .filter { !$0.isEmpty }.joined(separator: " · ")
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(host, systemImage: "server.rack")
+                        .font(.title3.weight(.medium))
+                        .lineLimit(1)
+                        .help(host)
+                    if !info.isEmpty {
+                        Text(info)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .help(info)
+                    }
+                }
             }
             if layout.wide { Spacer(minLength: 0) }
             HStack(alignment: .top, spacing: 16) {
@@ -284,6 +309,8 @@ private struct TopClientRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let rank: Int
     let client: Client
+    let peak: Int
+    let barWidth: CGFloat
 
     @State private var copied = false
     @State private var hovered = false
@@ -310,6 +337,10 @@ private struct TopClientRow: View {
                         .help(client.name)
 
                     Spacer(minLength: 0)
+
+                    if peak > 0 {
+                        trafficBar
+                    }
 
                     statusIndicator
                         .frame(width: 42, alignment: .leading)
@@ -395,5 +426,26 @@ private struct TopClientRow: View {
 
     private var statusIndicator: some View {
         ClientStatusLabel(client: client, onlineUnknown: model.overview.xui?.onlineUnknown == true)
+    }
+
+    /// Both columns of a standalone ranking share a scale. No track: the
+    /// lengths compare traffic between clients, they don't represent caps.
+    private var trafficBar: some View {
+        let transfer = "下载 \(ByteFormat.string(client.down))，上传 \(ByteFormat.string(client.up))"
+        let scale = barWidth / CGFloat(peak)
+        return HStack(spacing: 0) {
+            if let down = client.down, let up = client.up {
+                Theme.chartDownload.frame(width: CGFloat(max(0, down)) * scale)
+                Theme.chartUpload.frame(width: CGFloat(max(0, up)) * scale)
+            }
+        }
+        .frame(height: 7)
+        .clipShape(Capsule())
+        .frame(width: barWidth, height: 26, alignment: .leading)
+        .padding(.trailing, 8)
+        .contentShape(Rectangle())
+        .help(transfer)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(transfer)
     }
 }

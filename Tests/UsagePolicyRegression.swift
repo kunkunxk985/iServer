@@ -82,6 +82,15 @@ struct UsagePolicyRegression {
         ))!
         let seconds = Int(stamped.timeIntervalSince1970.rounded())
         let millis = seconds * 1000
+        func countdown(hours: Int) -> String {
+            Client.expiryCountdown(until: stamped.addingTimeInterval(Double(hours) * 3600),
+                                   now: stamped, calendar: calendar)
+        }
+        guard countdown(hours: -1) == "已过期", countdown(hours: 4) == "今日到期",
+              countdown(hours: 12) == "明日到期", countdown(hours: 27) == "明日到期",
+              countdown(hours: 43) == "2 天后到期" else {
+            fail("Expiry warnings must use local dates on both sides of midnight")
+        }
         let seen = makeClient(percent: 1, online: false, lastOnline: millis)
         guard seen.lastOnlineText(timeZone: zone) == "2026/11/14 14:11:36" else {
             fail("last online must be yyyy/MM/dd HH:mm:ss, got \(seen.lastOnlineText(timeZone: zone))")

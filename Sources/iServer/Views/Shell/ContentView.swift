@@ -49,7 +49,7 @@ struct ContentView: View {
             case .overview: tab = .overview
             case .vps: tab = .vps
             case .clients(let filter):
-                model.clientListFilter = filter.rawValue
+                model.resetClientList(to: filter)
                 tab = .clients
             case .settings: tab = .settings
             case nil: break
@@ -124,6 +124,7 @@ struct ContentView: View {
         }
         .onChange(of: model.requestedTabRawValue, initial: true) { _, raw in
             guard let raw, let target = Tab(rawValue: raw) else { return }
+            if target == .clients { model.resetClientList() }
             tab = target
             model.requestedTabRawValue = nil
         }

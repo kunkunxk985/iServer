@@ -102,6 +102,7 @@ private struct IServerCommands: Commands {
                 .keyboardShortcut("k", modifiers: .command)
                 .disabled(!canNavigate)
             Button("查找客户端…") {
+                if selectedTab != .clients { model.resetClientList() }
                 selectedTab = .clients
                 model.showQuickSwitcher = false
                 model.focusClientSearchCount += 1
@@ -133,6 +134,7 @@ private struct IServerCommands: Commands {
     private func pageButton(_ tab: ContentView.Tab, shortcut: KeyEquivalent) -> some View {
         Button {
             model.showQuickSwitcher = false
+            if tab == .clients { model.resetClientList() }
             selectedTab = tab
         } label: {
             if selectedTab == tab {

@@ -2,7 +2,7 @@
 
 在 Mac 上查看搬瓦工 VPS 的流量余量、下次重置日期和服务器状态，管理 3X-UI 客户端。iServer 使用 SwiftUI、AppKit 和 Swift Charts，窗口、侧边栏、工具栏和表格都使用 macOS 原生控件。
 
-**[下载 iServer 0.1.2](https://github.com/kunkunxk985/iServer/releases/download/v0.1.2/iServer-0.1.2-macOS.dmg)** · [版本说明与校验文件](https://github.com/kunkunxk985/iServer/releases/latest) · macOS 26 或更高版本 · Apple 芯片
+**[下载 iServer 0.1.3](https://github.com/kunkunxk985/iServer/releases/download/v0.1.3/iServer-0.1.3-macOS.dmg)** · [版本说明与校验文件](https://github.com/kunkunxk985/iServer/releases/latest) · macOS 26 或更高版本 · Apple 芯片
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="Docs/Images/overview-dark.png">
@@ -13,7 +13,7 @@
 
 - **总览**显示本月还剩多少流量，按近七天用量估算重置时的余额。菜单栏也能查看进度。
 - **服务器**展示流量趋势、内存和磁盘占用。无法连接搬瓦工时，可查看代理诊断提示。
-- **客户端**支持按在线、预警和停用状态筛选，按用量或到期时间排序。打开详情可以复制订阅链接、查看二维码、编辑限额和到期时间，或重置流量。
+- **客户端**支持按名称、邮箱、入站名称或协议搜索，也可按状态筛选，按用量、名称、上次在线或配额排序。宽窗口中单击一行可预览剩余额度和上下行流量。打开详情可以复制订阅链接、查看二维码、编辑限额和到期时间，或重置流量。
 
 ## 安装和更新
 
@@ -26,7 +26,7 @@
 如需核对安装包，请将 DMG 和同名的 `.sha256` 文件下载到同一目录，在该目录中执行以下命令。
 
 ```bash
-shasum -a 256 -c iServer-0.1.2-macOS.dmg.sha256
+shasum -a 256 -c iServer-0.1.3-macOS.dmg.sha256
 ```
 
 ## 连接搬瓦工
@@ -41,14 +41,15 @@ shasum -a 256 -c iServer-0.1.2-macOS.dmg.sha256
 
 | 操作 | 快捷键 |
 | --- | --- |
-| 总览、服务器、客户端 | ⌘1、⌘2、⌘3 |
+| 总览、服务器、全部客户端 | ⌘1、⌘2、⌘3 |
 | 展开或收起侧边栏 | ⌃⌘S |
 | 打开设置、保存设置 | ⌘,、⌘S |
 | 查找客户端、快速跳转 | ⌘F、⌘K |
+| 在搜索框中选中首条结果 | 回车 |
 | 刷新 | ⌘R |
 | 打开客户端详情 | 回车、⌘I 或双击 |
 | 切换详情中的客户端 | ↑、↓ |
-| 取消编辑或关闭详情 | Esc |
+| 取消选择、取消编辑或关闭详情 | Esc |
 
 ## 本机数据
 

@@ -5,6 +5,7 @@ import SwiftUI
 struct ClientSummary: View {
     let layout: DashboardLayout
     let rows: [Client]
+    let isFiltered: Bool
     let selected: Client?
     let onlineUnknown: Bool
     let open: (Client.ID) -> Void
@@ -29,7 +30,7 @@ struct ClientSummary: View {
 
     private var totals: some View {
         VStack(alignment: .leading, spacing: 16) {
-            PanelHeader(title: "用量汇总") {
+            PanelHeader(title: isFiltered ? "筛选结果" : "用量汇总") {
                 Text("\(rows.count) 个客户端")
                     .foregroundStyle(.secondary)
             }
@@ -63,16 +64,22 @@ struct ClientSummary: View {
                             HStack {
                                 Text(client.name).lineLimit(1)
                                 Spacer()
-                                Text(ByteFormat.percent(client.quotaFraction * 100))
+                                Text(client.quotaPercentText ?? "—")
                                     .monospacedDigit()
                                     .foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
                             }
                             UsageBar(value: client.quotaFraction, tint: client.quotaTint, height: 5)
                         }
-                        .padding(.vertical, 3)
+                        .padding(8)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .modifier(RowHighlight())
+                    .padding(.horizontal, -8)
                     .help("查看 \(client.name) 的详情")
                 }
             }
@@ -86,7 +93,7 @@ struct ClientSummary: View {
                 Button("取消选择", systemImage: "xmark", action: clearSelection)
                     .labelStyle(.iconOnly)
                     .buttonBorderShape(.circle)
-                    .help("取消选择")
+                    .help("取消选择 (Esc)")
             }
             HStack {
                 Text(client.name).font(.headline).lineLimit(2).help(client.name)
@@ -94,17 +101,45 @@ struct ClientSummary: View {
                 ClientStatusLabel(client: client, onlineUnknown: onlineUnknown)
             }
             Divider()
-            detail("已用流量", ByteFormat.string(client.used))
-            detail("配额", (client.total ?? 0) > 0 ? ByteFormat.string(client.total) : "不限")
-            if (client.total ?? 0) > 0, client.used != nil {
-                UsageBar(value: client.quotaFraction, tint: client.quotaTint, height: 5)
+            VStack(alignment: .leading, spacing: 9) {
+                detail("已用流量", ByteFormat.string(client.used))
+                if client.down != nil || client.up != nil {
+                    HStack(spacing: 18) {
+                        transfer("下载", icon: "arrow.down", tint: Theme.chartDownload, bytes: client.down)
+                        transfer("上传", icon: "arrow.up", tint: Theme.chartUpload, bytes: client.up)
+                    }
+                }
+            }
+            VStack(spacing: 9) {
+                detail("配额", (client.total ?? 0) > 0 ? ByteFormat.string(client.total) : "不限")
+                if let balance = client.quotaBalance, let percent = client.quotaPercentText {
+                    UsageBar(value: client.quotaFraction, tint: client.quotaTint, height: 5)
+                    HStack {
+                        Text("已用 \(percent)").foregroundStyle(.secondary)
+                        Spacer()
+                        Text(balance < 0 ? "超出 \(ByteFormat.string(-balance))" : "剩余 \(ByteFormat.string(balance))")
+                            .foregroundStyle(balance <= 0 ? Theme.pillDangerText : Color.primary)
+                    }
+                    .font(.callout)
+                    .accessibilityElement(children: .combine)
+                }
             }
             detail("上次在线", client.activityRecord(onlineUnknown: onlineUnknown).lastOnlineText())
-            detail("到期", client.expiryLabel())
+            detail(client.expiryWarning ?? "到期", client.expiryLabel())
             Divider()
             PanelLink(title: "查看详情") { open(client.id) }
         }
         .monospacedDigit()
+    }
+
+    private func transfer(_ label: String, icon: String, tint: Color, bytes: Int?) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon).foregroundStyle(tint).accessibilityHidden(true)
+            Text(label).foregroundStyle(.secondary)
+            Text(ByteFormat.string(bytes))
+        }
+        .font(.callout)
+        .accessibilityElement(children: .combine)
     }
 
     private func detail(_ label: String, _ value: String) -> some View {

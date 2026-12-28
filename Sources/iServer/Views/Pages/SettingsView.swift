@@ -116,6 +116,7 @@ struct SettingsView: View {
                 LabeledContent {
                     if updateCenter.isBusy {
                         ProgressView().controlSize(.small)
+                            .accessibilityLabel(updateButtonTitle)
                     } else if case .available = updateCenter.phase {
                         Button(updateButtonTitle) { updateCenter.checkOrInstall() }
                             .buttonStyle(.borderedProminent)
@@ -124,21 +125,19 @@ struct SettingsView: View {
                     }
                 } label: {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("iServer")
-                        Text(updateStatusLine)
-                            .font(.callout)
-                            .foregroundStyle(updateSubtitleColor)
-                            .fixedSize(horizontal: false, vertical: true)
+                        Text(versionLabel).textSelection(.enabled)
+                        if let updateStatusLine {
+                            Text(updateStatusLine)
+                                .font(.callout)
+                                .foregroundStyle(updateSubtitleColor)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
             } header: {
                 Text("软件更新")
             } footer: {
-                Text(versionFootnoteText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 10)
+                Text("开启自动更新后，iServer 会在安装新版本后自动重启。")
             }
         }
         .formStyle(.grouped)
@@ -184,7 +183,7 @@ struct SettingsView: View {
         }
     }
 
-    private var versionFootnoteText: String {
+    private var versionLabel: String {
         if let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String, !build.isEmpty {
             return "iServer \(currentVersionString) (\(build))"
         }
@@ -259,17 +258,23 @@ struct SettingsView: View {
         }
     }
 
-    private var updateStatusLine: String {
-        if let version = foundUpdateVersion {
-            return "发现新版本 \(version)"
-        }
+    private var updateStatusLine: String? {
+        let target = foundUpdateVersion.map { " v\($0)" } ?? ""
         switch updateCenter.phase {
+        case .idle:
+            return nil
+        case .checking:
+            return "正在检查更新…"
+        case .available:
+            return "发现新版本\(target)"
+        case .downloading:
+            return "正在下载\(target)…"
+        case .installing:
+            return "正在安装\(target)，完成后将重启…"
         case .upToDate:
-            return "已是最新版本（\(currentVersionString)）"
+            return "已是最新版本"
         case .failed(let message):
             return message
-        case .idle, .checking, .downloading, .installing, .available:
-            return "当前版本 \(currentVersionString)"
         }
     }
 

@@ -1,9 +1,29 @@
 import Foundation
 
 extension Client {
+    /// The list and quick switcher both accept identity, inbound and protocol.
+    func matchesSearch(_ text: String) -> Bool {
+        text.isEmpty || name.localizedCaseInsensitiveContains(text)
+            || email?.localizedCaseInsensitiveContains(text) == true
+            || inbound?.localizedCaseInsensitiveContains(text) == true
+            || self.protocol?.localizedCaseInsensitiveContains(text) == true
+    }
+
     var quotaFraction: Double {
         guard let total, total > 0, let used, used > 0 else { return 0 }
         return Double(used) / Double(total)
+    }
+
+    /// A negative balance is an overage. Unlimited and missing measurements
+    /// have no balance, unlike an exactly exhausted quota.
+    var quotaBalance: Int? {
+        guard let total, total > 0, let used, used >= 0 else { return nil }
+        return total - used
+    }
+
+    var quotaPercentText: String? {
+        guard quotaBalance != nil else { return nil }
+        return ByteFormat.percent(quotaFraction * 100)
     }
 }
 
@@ -77,14 +97,12 @@ struct ClientList {
     var query: String
     var sort: ClientSort
 
+    var searchText: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var isFiltered: Bool { filter != .all || !searchText.isEmpty }
+
     func visible(in clients: [Client]) -> [Client] {
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return clients.filter { client in
-            guard filter.includes(client) else { return false }
-            return text.isEmpty || client.name.localizedCaseInsensitiveContains(text)
-                || client.email?.localizedCaseInsensitiveContains(text) == true
-                || client.inbound?.localizedCaseInsensitiveContains(text) == true
-        }.sorted(using: sort)
+        let text = searchText
+        return clients.filter { filter.includes($0) && $0.matchesSearch(text) }.sorted(using: sort)
     }
 
     static func totalUsage(_ clients: [Client]) -> Int {
@@ -95,7 +113,7 @@ struct ClientList {
     }
 
     static func highestQuotaUsage(_ clients: [Client]) -> ArraySlice<Client> {
-        clients.filter { ($0.total ?? 0) > 0 && $0.used != nil }
+        clients.filter { $0.quotaBalance != nil }
             .sorted {
                 if $0.quotaFraction == $1.quotaFraction { return $0.id < $1.id }
                 return $0.quotaFraction > $1.quotaFraction

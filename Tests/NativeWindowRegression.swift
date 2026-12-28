@@ -76,7 +76,9 @@ struct AppRootView: View {
             }
         }
         model.settings.appearance = .system
-        await waitFor("system appearance") { NSApp.appearance == nil }
+        await waitFor("system appearance and focused main window") {
+            NSApp.appearance == nil && window.isKeyWindow && NSApp.isActive
+        }
         for (key, code, tab): (String, UInt16, ContentView.Tab) in
             [("2", 19, .vps), ("3", 20, .clients), (",", 43, .settings), ("1", 18, .overview)] {
             shortcut(key, code, in: window)
@@ -105,7 +107,52 @@ struct AppRootView: View {
         await waitFor("restored client table") { rowCount() == 2 }
         model.clientListQuery = "tablet"
         await waitFor("filtered table") { rowCount() == 1 }
-        model.clientListQuery = ""
+        press("\r", code: 36, in: window)
+        await waitFor("search Return focuses its first result") {
+            !model.searchFieldFocused && firstTable.selectedRow == 0 && model.inspectedClientID == nil
+        }
+        press("\u{1b}", code: 53, in: window)
+        await waitFor("table Escape leaves the search intact") {
+            firstTable.selectedRow == -1 && model.clientListQuery == "tablet"
+        }
+        model.clientListFilter = ClientFilter.warn.rawValue
+        await waitFor("empty intersection") { rowCount() == 0 && model.clientListQuery == "tablet" }
+        shortcut("3", 20, in: window)
+        await waitFor("all clients shortcut resets the search and filter") {
+            rowCount() == 2 && !model.clientList.isFiltered
+        }
+        model.clientListQuery = "tablet"
+        await waitFor("filtered before quick switch") { rowCount() == 1 }
+        shortcut("k", 40, in: window)
+        await waitFor("quick switch search field") { model.quickSwitcherFocused }
+        guard let popover = NSApp.keyWindow, let editor = popover.firstResponder as? NSTextView else {
+            fail("Missing quick switch field editor")
+        }
+        editor.insertText("在线", replacementRange: editor.selectedRange())
+        try? await Task.sleep(for: .milliseconds(150))
+        press("\r", code: 36, in: popover)
+        await waitFor("quick switch prioritizes a requested filter over a matching person") {
+            !model.showQuickSwitcher && model.inspectedClientID == nil && model.clientList.filter == .online &&
+                model.clientListQuery.isEmpty && rowCount() == 1 && window.isKeyWindow
+        }
+        shortcut("3", 20, in: window)
+        await waitFor("restored list after quick switch") { rowCount() == 2 }
+        shortcut("k", 40, in: window)
+        await waitFor("quick switch command list") { model.quickSwitcherFocused }
+        guard let commands = NSApp.keyWindow, let field = commands.firstResponder as? NSTextView else {
+            fail("Missing command field editor")
+        }
+        field.insertText("筛选", replacementRange: field.selectedRange())
+        try? await Task.sleep(for: .milliseconds(150))
+        press("\u{f700}", code: 126, in: commands)
+        try? await Task.sleep(for: .milliseconds(100))
+        press("\r", code: 36, in: commands)
+        await waitFor("quick switch wraps to the last filter") {
+            !model.showQuickSwitcher && model.clientList.filter == .off && rowCount() == 0 && window.isKeyWindow
+        }
+        shortcut("3", 20, in: window)
+        await waitFor("restored list after keyboard filtering") { rowCount() == 2 }
+        print("PASS search result focus, Escape, explicit navigation and quick switch filter commands")
         shortcut("k", 40, in: window)
         await waitFor("quick switcher") { model.showQuickSwitcher && model.quickSwitcherFocused }
         press("\u{1b}", code: 53, in: NSApp.keyWindow ?? window)
@@ -300,9 +347,18 @@ struct AppRootView: View {
     }
 
     private func waitFor(_ label: String, until predicate: () -> Bool) async {
-        for _ in 0..<80 {
+        for attempt in 0..<80 {
             try? await Task.sleep(for: .milliseconds(50))
             if predicate() { return }
+            // A shell-launched test can lose activation when a sheet changes.
+            // Request it once, leaving all key-window assertions intact.
+            if attempt == 10, !NSApp.isActive,
+               let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain && !$0.isSheet }) {
+                NSApp.activate(ignoringOtherApps: true)
+                var target = window
+                while let sheet = target.attachedSheet { target = sheet }
+                target.makeKeyAndOrderFront(nil)
+            }
         }
         print("Window state", NSApp.isActive, NSApp.windows.map { ($0.title, $0.isKeyWindow, $0.toolbar?.isVisible, controls(NSSplitView.self, in: $0).count) })
         fail("Timed out waiting for \(label)")

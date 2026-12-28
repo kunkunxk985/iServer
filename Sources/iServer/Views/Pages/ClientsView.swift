@@ -2,6 +2,13 @@ import AppKit
 import SwiftUI
 
 extension AppModel {
+    /// A navigation destination has its own scope. In-page filters, on the
+    /// other hand, refine the current search. Both preserve the user's sort.
+    func resetClientList(to filter: ClientFilter = .all) {
+        clientListFilter = filter.rawValue
+        clientListQuery = ""
+    }
+
     var clientList: ClientList {
         ClientList(
             filter: ClientFilter(rawValue: clientListFilter) ?? .all,
@@ -49,6 +56,13 @@ struct ClientsView: View {
         }
         .searchable(text: $model.clientListQuery, placement: .toolbar, prompt: "搜索客户端")
         .searchFocused($searchFocused)
+        .onSubmit(of: .search) {
+            guard !model.clientList.searchText.isEmpty, let clients = model.overview.xui?.clients,
+                  let first = model.clientList.visible(in: clients).first else { return }
+            selection = first.id
+            searchFocused = false
+            tableFocused = true
+        }
         .onChange(of: searchFocused) { _, focused in model.searchFieldFocused = focused }
         .onDisappear { model.searchFieldFocused = false }
         .onChange(of: model.focusClientSearchCount, initial: true) { _, request in
@@ -61,9 +75,6 @@ struct ClientsView: View {
         }
         .onChange(of: model.showQuickSwitcher) { _, showing in
             if !showing && !searchFocused { tableFocused = true }
-        }
-        .onChange(of: model.inspectedClientID) { _, id in
-            if let id { selection = id }
         }
     }
 
@@ -80,6 +91,7 @@ struct ClientsView: View {
                     ClientSummary(
                         layout: layout,
                         rows: rows,
+                        isFiltered: model.clientList.isFiltered,
                         selected: rows.first { $0.id == selection },
                         onlineUnknown: model.overview.xui?.onlineUnknown == true,
                         open: { model.inspectedClientID = $0 },
@@ -94,10 +106,13 @@ struct ClientsView: View {
         .onChange(of: rows.map(\.id)) { _, ids in
             if let selection, !ids.contains(selection) { self.selection = nil }
         }
+        .onChange(of: model.inspectedClientID, initial: true) { _, id in
+            if let id, rows.contains(where: { $0.id == id }) { selection = id }
+        }
     }
 
     private func clientList(_ rows: [Client], showsTotal: Bool) -> some View {
-        let hasFilter = model.clientList.filter != .all || !model.clientListQuery.isEmpty
+        let hasFilter = model.clientList.isFiltered
         return VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Picker("筛选客户端", selection: filter) {
@@ -110,7 +125,7 @@ struct ClientsView: View {
                 .fixedSize()
 
                 if hasFilter {
-                    Button("清除筛选") { clearFilter() }
+                    Button("清除筛选") { model.resetClientList() }
                         .buttonStyle(.link)
                 }
 
@@ -147,8 +162,11 @@ struct ClientsView: View {
     }
 
     private var emptyFilter: some View {
-        let searching = !model.clientListQuery.isEmpty
-        let filter = model.clientList.filter
+        let list = model.clientList
+        let searching = !list.searchText.isEmpty
+        let filter = list.filter
+        let canWiden = searching && filter != .all &&
+            model.overview.xui?.clients?.contains { $0.matchesSearch(list.searchText) } == true
         let label: (String, String) = switch (searching, filter) {
         case (false, .off): ("没有已停用的客户端", "pause.circle")
         case (false, .warn): ("没有需要预警的客户端", "exclamationmark.triangle")
@@ -157,14 +175,24 @@ struct ClientsView: View {
         }
         return ContentUnavailableView {
             Label(label.0, systemImage: label.1)
+        } description: {
+            if canWiden {
+                Text("其他分组里有符合搜索条件的客户端。")
+            } else if searching {
+                Text("可按名称、邮箱、入站名称或协议搜索。")
+            }
         } actions: {
-            Button("查看全部客户端", action: clearFilter)
+            if canWiden {
+                Button("在全部客户端中搜索") { self.filter.wrappedValue = .all }
+            } else if searching {
+                Button("清除搜索") {
+                    model.clientListQuery = ""
+                    searchFocused = true
+                }
+            } else {
+                Button("查看全部客户端") { model.resetClientList() }
+            }
         }
-    }
-
-    private func clearFilter() {
-        model.clientListFilter = ClientFilter.all.rawValue
-        model.clientListQuery = ""
     }
 
     private func clientTable(_ rows: [Client]) -> some View {
@@ -227,6 +255,11 @@ struct ClientsView: View {
         .onKeyPress(.return) {
             guard let selection else { return .ignored }
             model.inspectedClientID = selection
+            return .handled
+        }
+        .onKeyPress(.escape) {
+            guard selection != nil else { return .ignored }
+            selection = nil
             return .handled
         }
         .contextMenu(forSelectionType: Client.ID.self) { ids in
@@ -314,12 +347,26 @@ private struct ClientQuotaCell: View {
 
     var body: some View {
         if let total = client.total, total > 0 {
+            let usage = client.quotaPercentText.map { "已用 \($0)" } ?? "用量未知"
             VStack(alignment: .leading, spacing: 4) {
-                Text(ByteFormat.string(total)).monospacedDigit().lineLimit(1)
-                UsageBar(value: client.quotaFraction, tint: client.quotaTint, height: 3)
+                let cap = Text(ByteFormat.string(total)).monospacedDigit().lineLimit(1)
+                if let percent = client.quotaPercentText {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            cap.fixedSize()
+                            Spacer(minLength: 0)
+                            Text(percent).font(.callout.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+                        }
+                        cap
+                    }
+                    UsageBar(value: client.quotaFraction, tint: client.quotaTint, height: 3)
+                } else {
+                    cap
+                }
             }
+            .help("配额 \(ByteFormat.string(total))，\(usage)")
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("配额 \(ByteFormat.string(total))，已用 \(ByteFormat.percent(client.quotaFraction * 100))")
+            .accessibilityLabel("配额 \(ByteFormat.string(total))，\(usage)")
         } else {
             Text("不限").foregroundStyle(.secondary)
         }

@@ -302,7 +302,9 @@ struct UICompositionRegression {
             appRoot.contains("AppUpdateCenter.shared.startAutomaticUpdates(enabled: model.settings.autoUpdate)") &&
             settings.contains("Toggle(\"自动检查并安装更新\", isOn: $draft.autoUpdate)") &&
             settings.contains("onChange(of: draft.autoUpdate)") &&
-            settings.contains("if let version = foundUpdateVersion") &&
+            settings.contains("Text(versionLabel).textSelection(.enabled)") &&
+            settings.contains("foundUpdateVersion.map") &&
+            settings.contains("正在下载") && settings.contains("正在安装") &&
             settings.contains("return updateCenter.fallbackUpdate?.version") &&
             updateCenter.contains("func startAutomaticUpdates(enabled: Bool)"),
             "Automatic and manual in-app updates remain wired inside Preferences without an isolated Advanced block"

@@ -26,7 +26,7 @@ struct ClientColumnRegression {
 
         let mac = Client(email: "desk@example.test", comment: "Mac 10", inbound: "Tokyo",
                          used: 90, total: 100, percent: 90, lastOnline: 10, online: true, enable: true)
-        let pad = Client(email: "tablet@example.test", comment: "Pad", inbound: "Tokyo",
+        let pad = Client(email: "tablet@example.test", comment: "Pad", inbound: "Tokyo", protocol: "VLESS",
                          used: 4, total: 0, percent: 0, lastOnline: 24, online: false, enable: true)
         let phone = Client(email: "mobile@example.test", comment: "Phone", inbound: "London",
                            used: 44, total: 50, percent: 88, lastOnline: 30, online: false, enable: false)
@@ -51,6 +51,9 @@ struct ClientColumnRegression {
               names(.name, filter: .off) == ["Phone"],
               names(.name, filter: .warn, query: "  toKYo ") == ["Mac 10"],
               names(.name, query: "TABLet@") == ["Pad"],
+              names(.name, query: "  vlEss\n") == ["Pad"],
+              names(.name, filter: .online, query: "vless").isEmpty,
+              !ClientList(filter: .all, query: " \n ", sort: ClientSort(.name)).isFiltered,
               names(.usage, query: "missing").isEmpty else {
             fail("The visible order for table and sheet must include only matching rows")
         }
@@ -60,6 +63,14 @@ struct ClientColumnRegression {
         }
         let over = Client(email: "over", used: 57, total: 50)
         let unknown = Client(email: "unknown", total: 100)
+        guard over.quotaBalance == -7, over.quotaPercentText == "114%",
+              mac.quotaBalance == 10, mac.quotaPercentText == "90%",
+              pad.quotaBalance == nil, unknown.quotaPercentText == nil,
+              Client(used: 100, total: 100).quotaBalance == 0,
+              Client(used: 9999, total: 10000).quotaPercentText == "<100%",
+              Client(used: .min, total: .max).quotaBalance == nil else {
+            fail("Show remaining, overage and unknown usage without rounding a positive balance to 100%")
+        }
         let limited = ClientList.highestQuotaUsage(all + [unknown, over])
         let seven = (1...7).map { (index: Int) in Client(email: "user\(index)", used: index, total: 10) }
         guard limited.map(\.id) == [over.id, mac.id, mini.id, phone.id],

@@ -169,12 +169,23 @@ struct Client: Codable, Identifiable, Hashable {
     /// use. The state pill cannot say which triggered it, so a warned client with a
     /// low, green utilisation bar used to look like a contradiction.
     var expiryWarning: String? {
-        guard state == .warn, let expiryTime, expiryTime > 0 else { return nil }
+        guard state == .warn, let expiryDate else { return nil }
         if let percent, percent >= UsageThreshold.warnPercent { return nil }
-        let days = (Double(expiryTime) - Date().timeIntervalSince1970 * 1000) / 86_400_000
-        if days <= 0 { return "已过期" }
-        if days < 1 { return "今日到期" }
-        return "\(Int(days.rounded(.up))) 天后到期"
+        return Self.expiryCountdown(until: expiryDate, now: Date(), calendar: .current)
+    }
+
+    /// Match the local calendar date shown beside the warning, including
+    /// tomorrow morning when the expiry is less than 24 hours away.
+    static func expiryCountdown(until expiry: Date, now: Date, calendar: Calendar) -> String {
+        guard expiry > now else { return "已过期" }
+        let days = calendar.dateComponents(
+            [.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: expiry)
+        ).day ?? 0
+        switch days {
+        case 0: return "今日到期"
+        case 1: return "明日到期"
+        default: return "\(days) 天后到期"
+        }
     }
 }
 

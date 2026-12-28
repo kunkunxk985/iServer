@@ -258,7 +258,7 @@ struct ClientDetailSheet: View {
             detailStat(
                 title: "配额",
                 value: (client.total ?? 0) > 0 ? ByteFormat.string(client.total) : "不限",
-                detail: client.percent.map { Text("已用 \(Int($0.rounded()))%") }
+                detail: client.quotaPercentText.map { Text("已用 \($0)") }
             )
             StatDivider(height: 44)
             detailStat(title: "到期", value: expiryText(client), detail: client.expiryWarning.map { Text($0) })
