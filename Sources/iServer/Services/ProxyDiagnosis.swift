@@ -66,7 +66,7 @@ enum ProxyDiagnosis {
         guard isConnectivityFailure(error),
               let host = URL(string: apiBase)?.host, !host.isEmpty else { return nil }
         guard let fake = resolve(host).first(where: isFakeIP) else { return nil }
-        return "连不上搬瓦工 API：\(host) 被解析到 \(fake)，这是本地代理 fake-ip 的地址，"
+        return "无法连接 Bandwagon API：\(host) 被解析到 \(fake)，这是本地代理 fake-ip 的地址，"
             + "多半是代理当前的节点不通，服务器本身可能正常。换个节点，或让该域名走直连后再刷新。"
     }
 }

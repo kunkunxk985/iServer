@@ -72,7 +72,7 @@ struct BandwagonConnectionSheet: View {
             } else {
                 VStack(alignment: .leading, spacing: 20) {
                     ModalSheetHeader(
-                        title: showsCredentialForm ? "连接搬瓦工" : "管理搬瓦工账号",
+                        title: showsCredentialForm ? "连接 Bandwagon" : "管理 Bandwagon 账号",
                         disabled: working,
                         onClose: closeSheet
                     )
@@ -137,7 +137,7 @@ struct BandwagonConnectionSheet: View {
                     Text(SettingsMasking.bandwagonSummary(settings: model.settings, bwh: model.overview.bwh))
                         .font(Theme.ui(14, weight: .semibold))
                         .foregroundStyle(.primary)
-                    Text(model.overview.bwh?.error ?? "已配置搬瓦工连接")
+                    Text(model.overview.bwh?.error ?? "已配置 Bandwagon 连接")
                         .font(Theme.ui(12))
                         .foregroundStyle(model.overview.bwh?.error == nil ? Theme.secondaryText : Theme.pillDangerText)
                         .lineLimit(2)
@@ -223,7 +223,7 @@ struct BandwagonConnectionSheet: View {
                         manualApiSection
                     } else {
                         ConnectionFieldGroup {
-                            FlatSheetField(label: "邮箱", placeholder: "搬瓦工注册邮箱", text: $email, symbol: "envelope")
+                            FlatSheetField(label: "邮箱", placeholder: "Bandwagon 注册邮箱", text: $email, symbol: "envelope")
                             FlatSheetField(label: "密码", placeholder: "账号密码", text: $password, isSecure: true, symbol: "lock")
                         }
                     }
@@ -347,7 +347,7 @@ struct BandwagonConnectionSheet: View {
     private func submitPrimary() {
         guard primaryEnabled else { return }
         if !manualExpanded {
-            feedback = .running("正在连接搬瓦工…")
+            feedback = .running("正在连接 Bandwagon…")
             webAuth.startLogin(email: email, password: &password)
             return
         }

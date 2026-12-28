@@ -75,8 +75,8 @@ struct OverviewView: View {
                 )
             } else {
                 StatusCard(
-                    title: "连接搬瓦工",
-                    message: "登录搬瓦工账号或填写 API 密钥，即可查看套餐用量和服务器状态。",
+                    title: "连接 Bandwagon",
+                    message: "登录 Bandwagon 账号或填写 API 密钥，即可查看套餐用量和服务器状态。",
                     icon: "globe",
                     tint: .secondary,
                     action: {

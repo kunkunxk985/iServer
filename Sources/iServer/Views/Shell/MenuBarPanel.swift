@@ -177,7 +177,7 @@ struct MenuBarPanel: View {
         } else if let error = model.overview.bwh?.error {
             errorLine(error)
         } else if !model.settings.bwhReady {
-            Text("尚未连接搬瓦工")
+            Text("尚未连接 Bandwagon")
                 .font(.system(size: 12.5))
                 .foregroundStyle(Theme.secondaryText)
         } else {

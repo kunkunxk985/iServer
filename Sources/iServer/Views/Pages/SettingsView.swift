@@ -75,17 +75,15 @@ struct SettingsView: View {
 
             Section("连接") {
                 connectionRow(
-                    "搬瓦工", icon: "server.rack",
-                    connected: model.settings.bwhReady,
-                    error: model.overview.bwh?.error,
-                    summary: SettingsMasking.bandwagonSummary(settings: model.settings, bwh: model.overview.bwh),
+                    "Bandwagon", icon: "server.rack",
+                    configured: model.settings.bwhReady,
+                    hasError: model.overview.bwh?.error != nil,
                     destination: .bandwagon
                 )
                 connectionRow(
                     "3X-UI", icon: "person.2",
-                    connected: model.settings.xuiReady,
-                    error: model.overview.xui?.error,
-                    summary: SettingsMasking.xuiSummary(settings: model.settings),
+                    configured: model.settings.xuiReady,
+                    hasError: model.overview.xui?.error != nil,
                     destination: .xui
                 )
             }
@@ -159,27 +157,26 @@ struct SettingsView: View {
     }
 
     private func connectionRow(
-        _ name: String, icon: String, connected: Bool, error: String?,
-        summary: String, destination: ActiveModal
+        _ name: String, icon: String, configured: Bool, hasError: Bool, destination: ActiveModal
     ) -> some View {
-        LabeledContent {
-            Button(connected ? "管理…" : "连接…") {
-                activeModal = destination
+        // A failed refresh still needs the management sheet for retry or disconnect.
+        let connected = configured && !hasError
+        return LabeledContent {
+            HStack(spacing: 12) {
+                StatusPill(title: connected ? "已连接" : "未连接", tone: connected ? .success : .neutral)
+                Button(configured ? "管理" : "连接") {
+                    activeModal = destination
+                }
+                .accessibilityLabel(configured ? "管理 \(name)" : "连接 \(name)")
             }
-            .accessibilityLabel(connected ? "管理 \(name)" : "连接 \(name)")
         } label: {
             Label {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(name)
-                    Text(connected ? (error == nil ? summary : "\(summary) · 连接失败") : "未连接")
-                        .font(.callout)
-                        .foregroundStyle(error == nil ? Theme.secondaryText : Theme.pillDangerText)
-                        .lineLimit(1)
-                }
+                Text(name)
             } icon: {
-                Image(systemName: icon).foregroundStyle(.tint)
+                Image(systemName: icon)
+                    .foregroundStyle(.tint)
+                    .frame(width: 20)
             }
-            .padding(.vertical, 3)
         }
     }
 

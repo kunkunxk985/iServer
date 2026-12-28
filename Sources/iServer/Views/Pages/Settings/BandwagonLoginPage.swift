@@ -16,7 +16,7 @@ enum BandwagonVerification: String, Equatable {
 
     var guidance: String {
         switch self {
-        case .email: "请输入搬瓦工发到你邮箱的验证码。"
+        case .email: "请输入 Bandwagon 发送到你邮箱的验证码。"
         case .authenticator: "请输入身份验证器中的动态验证码。"
         case .security: "请完成下方官网的安全检查。如果页面显示登录按钮，请点按它继续。"
         case .continueLogin: "请在下方完成官网登录。登录成功后会自动继续。"

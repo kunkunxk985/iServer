@@ -56,11 +56,11 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
         password = ""
         destroySession()
         guard !name.isEmpty, !secret.isEmpty else {
-            fail("登录参数校验", "请输入搬瓦工注册邮箱与密码。")
+            fail("登录参数校验", "请输入 Bandwagon 账号的邮箱和密码。")
             return
         }
         guard allows(loginURL) else {
-            fail("登录地址校验", "无法识别搬瓦工登录地址。")
+            fail("登录地址校验", "无法识别 Bandwagon 登录地址。")
             return
         }
 
@@ -70,7 +70,7 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
         view.navigationDelegate = self
         webView = view
         credentials = (name, secret)
-        phase = .authenticating("正在连接搬瓦工…")
+        phase = .authenticating("正在连接 Bandwagon…")
         armTimeout()
         load(loginURL)
     }
@@ -174,7 +174,7 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
         timeoutTask = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(45)) } catch { return }
             guard let self, !Task.isCancelled, self.webView != nil, !self.isTimeoutPaused else { return }
-            self.fail("等待官网响应", "搬瓦工响应超时。请检查网络后重试，或切换到「API 密钥」。", URLError(.timedOut))
+            self.fail("等待官网响应", "Bandwagon 响应超时。请检查网络后重试，或切换到「API 密钥」。", URLError(.timedOut))
         }
     }
 
@@ -348,7 +348,7 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
     private func handleFailure(_ view: WKWebView, _ navigation: WKNavigation?, _ error: Error) {
         guard view === webView, navigation === self.navigation else { return }
         if (error as? URLError)?.code == .cancelled { return }
-        fail("连接官网", "无法连接搬瓦工，请检查网络后重试。", error)
+        fail("连接官网", "无法连接 Bandwagon，请检查网络后重试。", error)
     }
 
     // MARK: - Login and verification
@@ -382,7 +382,7 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
             } else if status == 403 {
                 failForbidden()
             } else {
-                fail("官网响应", "搬瓦工暂时无法完成请求（HTTP \(status)），请稍后重试。")
+                fail("官网响应", "Bandwagon 暂时无法完成请求（HTTP \(status)），请稍后重试。")
             }
             return false
         }
@@ -461,7 +461,7 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
         }
         self.credentials = nil
         submitted = true
-        progress("正在登录搬瓦工…")
+        progress("正在登录 Bandwagon…")
         let result = try? await view.callAsyncJavaScript(
             BandwagonLoginDocument.submitLogin,
             arguments: ["expectedOrigin": Self.origin(url), "loginEmail": credentials.email, "loginPassword": credentials.password],
@@ -494,7 +494,7 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
     }
 
     private func failList() {
-        fail("识别主机列表", "未能识别搬瓦工的主机列表。请重试或切换到「API 密钥」。")
+        fail("识别主机列表", "未能识别 Bandwagon 的主机列表。请重试或切换到「API 密钥」。")
     }
 
     private func readServices(in view: WKWebView, url: URL) async -> Bool {
@@ -540,7 +540,7 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
                 phase = .choosingHost(options.map(\.host))
             }
         case .allServicesTerminated:
-            fail("筛选在用主机", "官网返回的主机均已停用。请在搬瓦工确认服务状态。")
+            fail("筛选在用主机", "官网返回的主机均已停用。请在 Bandwagon 官网确认服务状态。")
         case .empty:
             fail("读取主机列表", "官网返回了空的主机列表。请确认登录的是购买主机时使用的账号。")
         case .unexpectedHeader, .malformed, .notCSV:

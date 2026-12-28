@@ -1,7 +1,6 @@
 import Foundation
 
-/// Single-line desensitized summaries for Settings connection rows, preventing
-/// raw IP addresses, ports, usernames, or API keys from leaking on screen.
+/// Identify accounts only inside management and host selection sheets.
 enum SettingsMasking {
     static func bandwagonSummary(settings: AppSettings, bwh: BWHOverview?) -> String {
         let veidMask = maskedVeid(settings.bwhVeid)

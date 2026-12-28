@@ -25,7 +25,7 @@ struct ServiceStatusButton: View {
     private var detailCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             serviceDetailRow(
-                name: "搬瓦工",
+                name: "Bandwagon",
                 configured: model.settings.bwhReady,
                 error: model.overview.bwh?.error,
                 detail: bwhDetailText,

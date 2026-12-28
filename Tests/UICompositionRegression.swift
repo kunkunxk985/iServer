@@ -77,9 +77,16 @@ struct UICompositionRegression {
         require(
             settings.contains(".formStyle(.grouped)") && settings.contains(".toggleStyle(.switch)") &&
             settings.contains(".sheet(item: $activeModal)") && settings.contains(".pickerStyle(.menu)") &&
-            settings.contains("SettingsMasking.bandwagonSummary") && settings.contains("SettingsMasking.xuiSummary") &&
             !settings.contains(".menuIndicator(.hidden)"),
-            "Use grouped preferences, standard controls, masked summaries and native connection sheets"
+            "Use grouped preferences, standard controls and native connection sheets"
+        )
+        require(
+            settings.contains(#""Bandwagon", icon:"#) && settings.contains(#""3X-UI", icon:"#) &&
+            settings.contains(#""已连接" : "未连接""#) && settings.contains(#""管理" : "连接""#) &&
+            !settings.contains("SettingsMasking.") && !settings.contains("bwhVeid") &&
+            !settings.contains("xuiBaseUrl") &&
+            bwhSheet.contains("SettingsMasking.bandwagonSummary") && xuiSheet.contains("SettingsMasking.xuiSummary"),
+            "Show only connection state and action in Settings, keeping masked identifiers inside management sheets"
         )
 
         // 4. Header-mapped CSV extraction, Email 2FA timeout pause/resume, sleep/wake recovery, and sanitized diagnostics

@@ -54,8 +54,8 @@ struct VPSView: View {
                     )
                 } else {
                     StatusCard(
-                        title: "尚未连接搬瓦工",
-                        message: "支持搬瓦工官网账号直连自动提取凭证，也可直接填入 VEID 与 API Key。",
+                        title: "尚未连接 Bandwagon",
+                        message: "可登录 Bandwagon 账号，或手动填写 VEID 和 API Key。",
                         icon: "server.rack",
                         tint: .secondary,
                         action: {

@@ -18,7 +18,7 @@ struct ConnectionOnboardingView: View {
                         Text("欢迎使用 iServer")
                             .font(.largeTitle.bold())
                             .accessibilityAddTraits(.isHeader)
-                        Text("连接搬瓦工，查看剩余流量和服务器状态。")
+                        Text("连接 Bandwagon，查看剩余流量和服务器状态。")
                             .font(.body)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
