@@ -4,7 +4,8 @@ import SwiftUI
 struct TrafficHistoryChart: View {
     let points: [HistoryPoint]
 
-    @State private var range: TrafficRange = .week
+    @Binding var range: TrafficRange
+    let wide: Bool
     @State private var hoveredDate: Date?
     @State private var sampleCache = TrafficSampleCache()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -236,10 +237,9 @@ struct TrafficHistoryChart: View {
         }
         .padding(.trailing, 10)
         .padding(.bottom, 24)
-        // Reserve space for the machine specs, picker, metrics and quota summary.
-        .containerRelativeFrame(.vertical) { viewport, _ in
-            min(360, max(164, viewport - 465))
-        }
+        // The wide chart grows to the height of the adjacent server panels.
+        .frame(minHeight: wide ? 380 : 164, maxHeight: .infinity)
+        .modifier(ChartViewport(wide: wide))
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: range)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(chartAccessibilityLabel)
@@ -321,6 +321,20 @@ struct TrafficHistoryChart: View {
     }
 }
 
+private struct ChartViewport: ViewModifier {
+    let wide: Bool
+
+    func body(content: Content) -> some View {
+        if wide {
+            content
+        } else {
+            content.containerRelativeFrame(.vertical) { viewport, _ in
+                min(460, max(164, viewport - 505))
+            }
+        }
+    }
+}
+
 private struct FocusCard: View {
     let bucket: TrafficBucket
     let range: TrafficRange
@@ -390,7 +404,7 @@ private struct FocusCard: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(minHeight: 34)
-        .background(Theme.fill, in: RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous))
+        .background(Theme.insetSurface, in: RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous))
     }
 }
 

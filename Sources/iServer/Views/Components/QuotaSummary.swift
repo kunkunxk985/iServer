@@ -4,6 +4,7 @@ import SwiftUI
 /// The adjacent headline describes the remaining allowance.
 struct QuotaSummary: View {
     @Environment(AppModel.self) private var model
+    var stacked = false
     private var bwh: BWHOverview? { model.overview.bwh }
     private var remaining: Int? {
         guard let used = bwh?.usedBytes, let limit = bwh?.quotaBytes, limit > 0 else { return nil }
@@ -16,15 +17,37 @@ struct QuotaSummary: View {
     }
 
     var body: some View {
+        let metrics = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 20))
+            : AnyLayout(HStackLayout(spacing: 22))
+        VStack(alignment: .leading, spacing: 12) {
+            metrics {
+                balance
+                HStack(spacing: 18) {
+                    detail("今日用量", value: today, note: model.forecast.map {
+                        "日均 \(TrafficChartData.valueLabel($0.dailyAverageBytes))"
+                    })
+                    StatDivider(height: 42)
+                    detail("距重置", value: ByteFormat.daysLeft(resetAt: bwh?.resetAt), note: ByteFormat.resetDate(bwh?.resetAt))
+                }
+                .frame(maxWidth: .infinity)
+            }
+            if let forecast = model.forecast {
+                ForecastStrip(forecast: forecast)
+            }
+        }
+    }
+
+    private var balance: some View {
         let progress = (bwh?.usedPercent ?? 0) / 100
         let tint = UsageRing.color(for: progress, forecast: model.forecast?.verdict)
-        HStack(spacing: 24) {
+        return HStack(spacing: 18) {
             RingMeter(
                 progress: progress,
                 label: ByteFormat.percent(bwh?.usedPercent),
                 tint: tint,
                 track: tint.opacity(0.12),
-                size: 106, lineWidth: 10, labelSize: 23
+                size: stacked ? 94 : 104, lineWidth: 10, labelSize: stacked ? 20 : 23
             )
             .padding(5)
 
@@ -41,16 +64,6 @@ struct QuotaSummary: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
-
-            detail("今日用量", value: today, note: model.forecast.map {
-                "日均 \(TrafficChartData.valueLabel($0.dailyAverageBytes))"
-            })
-            detail("距重置", value: ByteFormat.daysLeft(resetAt: bwh?.resetAt), note: ByteFormat.resetDate(bwh?.resetAt))
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 5)
-        if let forecast = model.forecast {
-            ForecastStrip(forecast: forecast)
         }
     }
 
@@ -65,7 +78,7 @@ struct QuotaSummary: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
         }
-        .frame(minWidth: 105, maxWidth: 166, alignment: .leading)
+        .frame(minWidth: 100, maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 }

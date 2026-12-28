@@ -129,6 +129,10 @@ extension ClientState {
 }
 
 extension Client {
+    var quotaTint: Color {
+        quotaFraction < UsageThreshold.warn ? Theme.accent : UsageTint.color(for: quotaFraction)
+    }
+
     func statusTitle(onlineUnknown: Bool) -> String {
         onlineUnknown && (state == .online || state == .idle) ? "未知" : state.title
     }

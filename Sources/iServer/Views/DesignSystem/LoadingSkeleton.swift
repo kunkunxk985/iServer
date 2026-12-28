@@ -17,8 +17,7 @@ private struct SkeletonBlock: View {
     }
 }
 
-/// The placeholder mirrors the new flat summary without recreating a second
-/// set of custom cards and table controls.
+/// Placeholder for the quota and traffic data during the first refresh.
 struct OverviewLoadingSkeleton: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {

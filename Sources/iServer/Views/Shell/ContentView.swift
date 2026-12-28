@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
     @AppStorage("BandwagonSidebarExpanded") private var isSidebarExpanded = true
     @State private var tab: Tab = .overview
 
@@ -81,6 +82,7 @@ struct ContentView: View {
                 // Keep scrolled content below the native title bar. Its buttons
                 // retain their system material without a rectangular backdrop.
                 .clipped()
+                .background(tab == .settings || scheme == .dark ? Theme.canvas : Theme.underPage)
                 .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
                 .navigationTitle(tab.title)
                 .navigationSubtitle(subtitle)

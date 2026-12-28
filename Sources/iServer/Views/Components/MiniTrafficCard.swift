@@ -106,6 +106,7 @@ struct MiniTrafficCard: View {
         VStack(spacing: 7) {
             GeometryReader { geo in
                 let plotHeight = max(132, geo.size.height)
+                let barWidth = min(38, max(14, (geo.size.width - 50) / 30))
                 HStack(alignment: .top, spacing: 8) {
                     VStack(spacing: 0) {
                         scaleLabel(TrafficChartData.axisLabel(axisMaximum))
@@ -129,8 +130,8 @@ struct MiniTrafficCard: View {
                             ForEach(buckets) { bucket in
                                 let isHovered = hoveredBucket?.id == bucket.id
                                 HStack(alignment: .bottom, spacing: 3) {
-                                    bar(height: barHeight(bucket.inbound, plotHeight: plotHeight), color: Theme.chartDownload)
-                                    bar(height: barHeight(bucket.outbound, plotHeight: plotHeight), color: Theme.chartUpload)
+                                    bar(height: barHeight(bucket.inbound, plotHeight: plotHeight), width: barWidth, color: Theme.chartDownload)
+                                    bar(height: barHeight(bucket.outbound, plotHeight: plotHeight), width: barWidth, color: Theme.chartUpload)
                                 }
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                                 .padding(.horizontal, 2)
@@ -223,10 +224,10 @@ struct MiniTrafficCard: View {
         }
     }
 
-    private func bar(height: CGFloat, color: Color) -> some View {
+    private func bar(height: CGFloat, width: CGFloat, color: Color) -> some View {
         UnevenRoundedRectangle(topLeadingRadius: 3.5, topTrailingRadius: 3.5, style: .continuous)
             .fill(color)
-            .frame(minWidth: 4, idealWidth: 12, maxWidth: 14, minHeight: height, maxHeight: height)
+            .frame(minWidth: 4, idealWidth: width, maxWidth: width, minHeight: height, maxHeight: height)
     }
 
     private func barHeight(_ value: Int, plotHeight: CGFloat) -> CGFloat {

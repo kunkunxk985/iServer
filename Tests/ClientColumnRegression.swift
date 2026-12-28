@@ -3,13 +3,15 @@ import Foundation
 @main
 struct ClientColumnRegression {
     static func main() {
+        checkLayout()
         // Allow room in the narrowest detail column for AppKit cell insets,
         // dividers and the always-visible scroller accessibility setting.
         let columns = ClientColumnShare.columns
+        let narrow = DashboardLayout(size: CGSize(width: 660, height: 630))
         guard columns.count == 6, columns.allSatisfy({
             $0.minimum > 0 && $0.minimum <= $0.ideal && $0.ideal <= ($0.maximum ?? .infinity)
-        }), columns.reduce(0, { $0 + $1.minimum }) + 132 <= 660 else {
-            fail("Native column limits must fit a 660pt detail view")
+        }), columns.reduce(0, { $0 + $1.ideal }) + 132 <= narrow.clientTableWidth else {
+            fail("Initial column widths must fit the table inside a 660pt detail view")
         }
         guard ClientColumnShare.copy.maximum == ClientColumnShare.copy.minimum,
               ClientColumnShare.lastOnline.minimum >= 90, ClientColumnShare.usage.minimum >= 76,
@@ -56,7 +58,44 @@ struct ClientColumnRegression {
               ClientList.totalUsage([Client(used: .max), phone]) == Int.max else {
             fail("The visible total must saturate on overflow")
         }
-        print("PASS native table widths, sorting, search, overlapping filters and totals")
+        let over = Client(email: "over", used: 57, total: 50)
+        let unknown = Client(email: "unknown", total: 100)
+        let limited = ClientList.highestQuotaUsage(all + [unknown, over])
+        let seven = (1...7).map { (index: Int) in Client(email: "user\(index)", used: index, total: 10) }
+        guard limited.map(\.id) == [over.id, mac.id, mini.id, phone.id],
+              over.quotaFraction > 1, pad.quotaFraction == 0,
+              ClientList.highestQuotaUsage([pad, unknown]).isEmpty,
+              ClientList.highestQuotaUsage(seven).compactMap(\.used) == [7, 6, 5, 4, 3] else {
+            fail("Quota rankings use the highest ratios, stable ties and only known, limited usage")
+        }
+        print("PASS adaptive dashboard, native table widths, sorting, search, filters and quota summaries")
+    }
+
+    private static func checkLayout() {
+        let ordinary = DashboardLayout(size: CGSize(width: 954, height: 708))
+        let full = DashboardLayout(size: CGSize(width: 2354, height: 1388))
+        guard !ordinary.wide, ordinary.rankLimit == 8, full.wide,
+              full.width > 1160, full.rankLimit >= 17, full.clientTableWidth <= 1350 else {
+            fail("A full screen should use separate panels and a readable table")
+        }
+        for width in [660, 724, 954, 1279, 1280, 1500, 2354, 3900] {
+            for height in [630, 708, 900, 1388, 2200] {
+                let layout = DashboardLayout(size: CGSize(width: CGFloat(width), height: CGFloat(height)))
+                let secondary = layout.wide ? layout.summaryWidth + layout.gap : 0
+                guard layout.width + 2 * layout.margin <= layout.size.width,
+                      abs(layout.clientTableWidth + secondary - layout.width) < 0.01,
+                      layout.clientTableWidth >= 630, layout.clientTableWidth <= 1350,
+                      (6...20).contains(layout.rankLimit) else {
+                    fail("Unexpected dashboard geometry at \(width) by \(height)")
+                }
+                if layout.wide {
+                    guard layout.summaryWidth >= 390,
+                          layout.width - layout.gap - layout.rankingWidth >= 700 else {
+                        fail("Wide panels must leave enough space for the forecast and chart")
+                    }
+                }
+            }
+        }
     }
 
     private static func fail(_ message: String) -> Never {

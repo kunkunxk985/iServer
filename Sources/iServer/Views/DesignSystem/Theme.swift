@@ -22,6 +22,7 @@ enum Theme {
 
     // Content floats below system toolbars. No separate sidebar or titlebar fill.
     static let canvas = Color(nsColor: .windowBackgroundColor)
+    static let underPage = Color(nsColor: .underPageBackgroundColor)
     static let hairline = Color(nsColor: .separatorColor).opacity(0.55)
     static let border = Color(nsColor: .separatorColor)
     static let fill = Color(nsColor: .quaternaryLabelColor)
@@ -48,6 +49,7 @@ enum Theme {
     // MARK: - Content metrics
 
     static let panelRadius: CGFloat = 12
+    static let dashboardRadius: CGFloat = 16
     static let controlRadius: CGFloat = 7
     static let insetRadius: CGFloat = 10
     static let pagePadding: CGFloat = 26

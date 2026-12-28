@@ -8,20 +8,22 @@ struct VPSView: View {
     @State private var copiedSpecID: String?
     @State private var hoveredSpecID: String?
     @State private var showQuota = false
+    @State private var range: TrafficRange = .week
 
     init(selectedTab: Binding<ContentView.Tab>) {
         _selectedTab = selectedTab
     }
 
     var body: some View {
-        ScrollView {
-            pageContent
-                .frame(maxWidth: 1160, alignment: .leading)
-                .padding(.horizontal, Theme.pagePadding)
-                .padding(.top, 14)
-                .padding(.bottom, 24)
-                .modifier(CenterWhenShort(enabled: bwh?.usedBytes == nil && !showsLoadingSkeleton, reserving: 40))
-                .frame(maxWidth: .infinity)
+        GeometryReader { geometry in
+            let layout = DashboardLayout(size: geometry.size)
+            ScrollView {
+                pageContent(layout)
+                    .frame(maxWidth: layout.width, alignment: .leading)
+                    .padding(.vertical, layout.gap)
+                    .modifier(CenterWhenShort(enabled: bwh?.usedBytes == nil && !showsLoadingSkeleton, reserving: 40))
+                    .frame(maxWidth: .infinity)
+            }
         }
     }
 
@@ -32,8 +34,8 @@ struct VPSView: View {
         bwh?.error == nil
     }
 
-    private var pageContent: some View {
-        VStack(alignment: .leading, spacing: Theme.gap) {
+    private func pageContent(_ layout: DashboardLayout) -> some View {
+        VStack(alignment: .leading, spacing: layout.gap) {
             if !model.settings.bwhReady {
                 if let keychainWarning = model.credentialAccessWarning {
                     StatusCard(
@@ -72,7 +74,7 @@ struct VPSView: View {
                 if let error = bwh?.error {
                     BandwagonFailureBanner(error: error, selectedTab: $selectedTab)
                 }
-                loadedSections
+                loadedSections(layout)
             } else if let error = bwh?.error {
                 let failure = ServiceFailure(service: "Bandwagon", error: error, needsSettings: model.bwhNeedsSettings)
                 StatusCard(
@@ -91,6 +93,7 @@ struct VPSView: View {
                 )
             } else if showsLoadingSkeleton {
                 VPSLoadingSkeleton()
+                    .dashboardPanel(inset: layout.inset)
             } else {
                 StatusCard(
                     title: "正在同步服务器信息",
@@ -102,40 +105,64 @@ struct VPSView: View {
         }
     }
 
-    private var loadedSections: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            systemCard
-            Divider()
-            if let points = model.overview.bwhHistory, !points.isEmpty {
-                TrafficHistoryChart(points: points)
-                Divider()
-                DisclosureGroup(isExpanded: $showQuota) {
-                    QuotaSummary()
-                        .padding(.top, 10)
-                } label: {
-                    HStack(spacing: 12) {
-                        Text("套餐用量").font(.headline)
-                        if !showQuota {
-                            Text("已用 \(ByteFormat.string(bwh?.usedBytes))，共 \(ByteFormat.string(bwh?.quotaBytes))")
-                            if let reset = ByteFormat.resetDate(bwh?.resetAt) {
-                                Text("\(reset)重置")
-                            }
-                        }
+    @ViewBuilder
+    private func loadedSections(_ layout: DashboardLayout) -> some View {
+        let points = model.overview.bwhHistory ?? []
+        if layout.wide && !points.isEmpty {
+            HStack(alignment: .top, spacing: layout.gap) {
+                TrafficHistoryChart(points: points, range: $range, wide: true)
+                    .dashboardPanel(inset: layout.inset)
+                VStack(alignment: .leading, spacing: layout.gap) {
+                    systemCard(inColumn: true, rowPadding: layout.specRowPadding)
+                        .dashboardPanel(inset: layout.inset)
+                    VStack(alignment: .leading, spacing: 20) {
+                        PanelHeader(title: "套餐用量")
+                        QuotaSummary(stacked: true)
                     }
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .dashboardPanel(inset: layout.inset)
                 }
-            } else {
-                QuotaSummary()
+                .frame(width: layout.summaryWidth)
             }
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            systemCard(inColumn: false, rowPadding: 7)
+                .dashboardPanel(inset: layout.inset)
+            if points.isEmpty {
+                QuotaSummary()
+                    .dashboardPanel(inset: layout.inset)
+            } else {
+                TrafficHistoryChart(points: points, range: $range, wide: false)
+                    .dashboardPanel(inset: layout.inset)
+                quotaDisclosure
+                    .dashboardPanel(inset: layout.inset)
+            }
+        }
+    }
+
+    private var quotaDisclosure: some View {
+        DisclosureGroup(isExpanded: $showQuota) {
+            QuotaSummary()
+                .padding(.top, 10)
+        } label: {
+            HStack(spacing: 12) {
+                Text("套餐用量").font(.headline)
+                if !showQuota {
+                    Text("已用 \(ByteFormat.string(bwh?.usedBytes))，共 \(ByteFormat.string(bwh?.quotaBytes))")
+                    if let reset = ByteFormat.resetDate(bwh?.resetAt) {
+                        Text("\(reset)重置")
+                    }
+                }
+            }
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
         }
     }
 
     // MARK: - 系统概况
 
-    private var systemCard: some View {
+    private func systemCard(inColumn: Bool, rowPadding: CGFloat) -> some View {
         let items = specItems
-        let columns = items.count > 6 ? 4 : 3
+        let columns = inColumn ? 2 : (items.count > 6 ? 4 : 3)
         let rows = stride(from: 0, to: items.count, by: columns).map { start in
             Array(items[start..<min(start + columns, items.count)])
         }
@@ -159,7 +186,7 @@ struct VPSView: View {
                         Color.clear.frame(maxWidth: .infinity)
                     }
                 }
-                .padding(.vertical, 7)
+                .padding(.vertical, rowPadding)
             }
         }
     }

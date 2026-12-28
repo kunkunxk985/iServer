@@ -1,5 +1,12 @@
 import Foundation
 
+extension Client {
+    var quotaFraction: Double {
+        guard let total, total > 0, let used, used > 0 else { return 0 }
+        return Double(used) / Double(total)
+    }
+}
+
 enum ClientFilter: String, CaseIterable {
     case all = "全部"
     case online = "在线"
@@ -85,5 +92,14 @@ struct ClientList {
             let (result, overflow) = partial.addingReportingOverflow(max(0, client.used ?? 0))
             return overflow ? Int.max : result
         }
+    }
+
+    static func highestQuotaUsage(_ clients: [Client]) -> ArraySlice<Client> {
+        clients.filter { ($0.total ?? 0) > 0 && $0.used != nil }
+            .sorted {
+                if $0.quotaFraction == $1.quotaFraction { return $0.id < $1.id }
+                return $0.quotaFraction > $1.quotaFraction
+            }
+            .prefix(5)
     }
 }

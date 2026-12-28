@@ -73,6 +73,7 @@ python3 Tests/http_fixture.py "$OUT/http"
 
 "$SWIFTC" "${ARGS[@]}" -parse-as-library \
   Sources/iServer/Models/APIModels.swift \
+  Sources/iServer/Views/DesignSystem/DashboardLayout.swift \
   Sources/iServer/Views/Pages/ClientList.swift \
   Sources/iServer/Views/Pages/ClientColumnShare.swift \
   Tests/ClientColumnRegression.swift -o "$OUT/client-column-regression"

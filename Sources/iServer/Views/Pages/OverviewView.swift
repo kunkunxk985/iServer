@@ -11,22 +11,29 @@ struct OverviewView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let compact = geometry.size.height < 685
-            let limit = compact ? 6 : (geometry.size.height >= 820 ? 10 : 8)
+            let layout = DashboardLayout(size: geometry.size)
+            let specs = specItems
+            let paired = layout.wide && !specs.isEmpty && model.overview.bwh?.usedBytes != nil
             ScrollView {
-                VStack(alignment: .leading, spacing: compact ? 16 : 20) {
-                    bwhSection
-                    xuiSection
-                    if model.overview.bwhHistory?.isEmpty == false || model.overview.xui?.clients?.isEmpty == false {
-                        Divider()
-                        activitySection(limit: limit)
+                VStack(alignment: .leading, spacing: layout.gap) {
+                    if paired {
+                        HStack(alignment: .top, spacing: layout.gap) {
+                            bwhSection(layout)
+                            serverSummary(specs, layout: layout)
+                                .frame(width: layout.rankingWidth)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        bwhSection(layout)
                     }
-                    serverSummarySection
+                    xuiSection
+                    activitySection(layout)
+                    if !paired && !specs.isEmpty {
+                        serverSummary(specs, layout: layout)
+                    }
                 }
-                .frame(maxWidth: 1160, alignment: .leading)
-                .padding(.horizontal, Theme.pagePadding)
-                .padding(.top, 14)
-                .padding(.bottom, 24)
+                .frame(maxWidth: layout.width, alignment: .leading)
+                .padding(.vertical, layout.gap)
                 .modifier(CenterWhenShort(enabled: !pageHasSubstance, reserving: 40))
                 .frame(maxWidth: .infinity)
             }
@@ -48,7 +55,7 @@ struct OverviewView: View {
     // MARK: - Bandwagon 套餐与用量
 
     @ViewBuilder
-    private var bwhSection: some View {
+    private func bwhSection(_ layout: DashboardLayout) -> some View {
         let bwh = model.overview.bwh
         if !model.settings.bwhReady {
             if let keychainWarning = model.credentialAccessWarning {
@@ -86,11 +93,15 @@ struct OverviewView: View {
             }
         } else if bwh?.usedBytes != nil {
             VStack(alignment: .leading, spacing: 12) {
+                if layout.wide {
+                    PanelHeader(title: "套餐用量")
+                }
                 if let error = bwh?.error {
                     BandwagonFailureBanner(error: error, selectedTab: $selectedTab)
                 }
                 QuotaSummary()
             }
+            .dashboardPanel(inset: layout.inset)
         } else if let error = bwh?.error {
             let failure = ServiceFailure(service: "Bandwagon", error: error, needsSettings: model.bwhNeedsSettings)
             StatusCard(
@@ -109,6 +120,7 @@ struct OverviewView: View {
             )
         } else if showsBandwagonSkeleton {
             OverviewLoadingSkeleton()
+                .dashboardPanel(inset: layout.inset)
         } else {
             StatusCard(
                 title: "正在同步套餐用量",
@@ -161,26 +173,33 @@ struct OverviewView: View {
     // MARK: - 流量与客户端
 
     @ViewBuilder
-    private func activitySection(limit: Int) -> some View {
+    private func activitySection(_ layout: DashboardLayout) -> some View {
         let history = model.overview.bwhHistory ?? []
-        let clients = Array((model.overview.xui?.clients ?? []).prefix(limit))
+        let clients = Array((model.overview.xui?.clients ?? []).prefix(layout.rankLimit))
         if !history.isEmpty && !clients.isEmpty {
-            HStack(alignment: .top, spacing: 24) {
-                MiniTrafficCard(points: history, onOpen: { selectedTab = .vps })
-                    .frame(maxWidth: .infinity)
-                Divider()
-                topClientsCard(clients)
-                    .frame(maxWidth: .infinity)
+            HStack(alignment: .top, spacing: layout.gap) {
+                traffic(history, layout: layout)
+                topClientsCard(clients, layout: layout)
+                    .frame(minHeight: layout.wide ? nil : 250, alignment: .topLeading)
+                    .dashboardPanel(inset: layout.inset)
+                    .frame(width: layout.wide ? layout.rankingWidth : nil)
             }
             .fixedSize(horizontal: false, vertical: true)
         } else if !history.isEmpty {
-            MiniTrafficCard(points: history, onOpen: { selectedTab = .vps })
+            traffic(history, layout: layout)
         } else if !clients.isEmpty {
-            topClientsCard(clients)
+            topClientsCard(clients, layout: layout, standalone: true)
+                .dashboardPanel(inset: layout.inset)
         }
     }
 
-    private func topClientsCard(_ clients: [Client]) -> some View {
+    private func traffic(_ points: [HistoryPoint], layout: DashboardLayout) -> some View {
+        MiniTrafficCard(points: points, onOpen: { selectedTab = .vps })
+            .frame(minHeight: layout.wide ? min(510, layout.size.height * 0.42) : 250)
+            .dashboardPanel(inset: layout.inset)
+    }
+
+    private func topClientsCard(_ clients: [Client], layout: DashboardLayout, standalone: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             PanelHeader(title: "用量排行") {
                 PanelLink(title: "全部客户端") {
@@ -189,35 +208,51 @@ struct OverviewView: View {
                 }
             }
 
-            VStack(spacing: 0) {
-                ForEach(Array(clients.enumerated()), id: \.element.id) { index, client in
-                    TopClientRow(rank: index + 1, client: client)
+            if standalone && layout.wide && clients.count > 1 {
+                let midpoint = (clients.count + 1) / 2
+                HStack(alignment: .top, spacing: layout.gap) {
+                    rankingRows(clients[..<midpoint], spacing: 6)
+                    Divider()
+                    rankingRows(clients[midpoint...], spacing: 6)
                 }
+            } else {
+                rankingRows(clients[...], spacing: layout.wide ? 6 : 0)
+            }
+        }
+    }
+
+    private func rankingRows(_ clients: ArraySlice<Client>, spacing: CGFloat) -> some View {
+        VStack(spacing: spacing) {
+            ForEach(Array(clients.enumerated()), id: \.element.id) { index, client in
+                TopClientRow(rank: clients.startIndex + index + 1, client: client)
             }
         }
     }
 
     // MARK: - 服务器概况
 
-    @ViewBuilder
-    private var serverSummarySection: some View {
-        let items = specItems
-        if !items.isEmpty {
-            Divider()
-            VStack(alignment: .leading, spacing: 14) {
-                PanelHeader(title: "服务器") {
-                    if let bwh = model.overview.bwh {
-                        StatusPill(title: bwh.healthLabel, tone: bwh.healthTone)
-                    }
-                    PanelLink(title: "查看详情") { selectedTab = .vps }
+    private func serverSummary(_ items: [SpecRow], layout: DashboardLayout) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            PanelHeader(title: "服务器") {
+                if let bwh = model.overview.bwh {
+                    StatusPill(title: bwh.healthLabel, tone: bwh.healthTone)
                 }
-                HStack(alignment: .top, spacing: 24) {
-                    ForEach(items) { item in
-                        InfoCell(icon: item.icon, title: item.title, value: item.value, barFraction: item.fraction)
-                    }
+                PanelLink(title: "查看详情") { selectedTab = .vps }
+            }
+            if layout.wide, let host = model.overview.bwh?.hostname, !host.isEmpty {
+                Label(host, systemImage: "server.rack")
+                    .font(.title3.weight(.medium))
+                    .lineLimit(1)
+                    .help(host)
+            }
+            if layout.wide { Spacer(minLength: 0) }
+            HStack(alignment: .top, spacing: 16) {
+                ForEach(items) { item in
+                    InfoCell(icon: item.icon, title: item.title, value: item.value, barFraction: item.fraction)
                 }
             }
         }
+        .dashboardPanel(inset: layout.inset)
     }
 
     private var specItems: [SpecRow] {

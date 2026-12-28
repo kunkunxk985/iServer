@@ -69,6 +69,34 @@ struct ClientsView: View {
 
     private func browser(_ clients: [Client]) -> some View {
         let rows = model.clientList.visible(in: clients)
+        return GeometryReader { geometry in
+            let layout = DashboardLayout(size: geometry.size)
+            HStack(alignment: .top, spacing: layout.gap) {
+                clientList(rows, showsTotal: !layout.wide)
+                    .clipShape(.rect(cornerRadius: Theme.dashboardRadius))
+                    .dashboardPanel(inset: 0)
+                    .frame(width: layout.clientTableWidth)
+                if layout.wide {
+                    ClientSummary(
+                        layout: layout,
+                        rows: rows,
+                        selected: rows.first { $0.id == selection },
+                        onlineUnknown: model.overview.xui?.onlineUnknown == true,
+                        open: { model.inspectedClientID = $0 },
+                        clearSelection: { selection = nil }
+                    )
+                    .frame(width: layout.summaryWidth)
+                }
+            }
+            .padding(.vertical, layout.gap)
+            .frame(maxWidth: .infinity)
+        }
+        .onChange(of: rows.map(\.id)) { _, ids in
+            if let selection, !ids.contains(selection) { self.selection = nil }
+        }
+    }
+
+    private func clientList(_ rows: [Client], showsTotal: Bool) -> some View {
         let hasFilter = model.clientList.filter != .all || !model.clientListQuery.isEmpty
         return VStack(spacing: 0) {
             HStack(spacing: 12) {
@@ -87,10 +115,12 @@ struct ClientsView: View {
                 }
 
                 Spacer(minLength: 8)
-                Text("\(rows.count) 项，共 \(ByteFormat.string(ClientList.totalUsage(rows)))")
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if showsTotal {
+                    Text("\(rows.count) 项，共 \(ByteFormat.string(ClientList.totalUsage(rows)))")
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
 
                 Button("显示详情", systemImage: "info.circle") {
                     model.inspectedClientID = selection
@@ -106,15 +136,13 @@ struct ClientsView: View {
 
             // Keep one table and its column headers in place through an empty filter.
             clientTable(rows)
+                .scrollContentBackground(.hidden)
                 .overlay {
                     if rows.isEmpty {
                         emptyFilter
                             .fixedSize()
                     }
                 }
-        }
-        .onChange(of: rows.map(\.id)) { _, ids in
-            if let selection, !ids.contains(selection) { self.selection = nil }
         }
     }
 
@@ -286,13 +314,12 @@ private struct ClientQuotaCell: View {
 
     var body: some View {
         if let total = client.total, total > 0 {
-            let fraction = min(1, max(0, Double(client.used ?? 0) / Double(total)))
             VStack(alignment: .leading, spacing: 4) {
                 Text(ByteFormat.string(total)).monospacedDigit().lineLimit(1)
-                UsageBar(value: fraction, tint: fraction < UsageThreshold.warn ? Theme.accent : UsageTint.color(for: fraction), height: 3)
+                UsageBar(value: client.quotaFraction, tint: client.quotaTint, height: 3)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("配额 \(ByteFormat.string(total))，已用 \(ByteFormat.percent(fraction * 100))")
+            .accessibilityLabel("配额 \(ByteFormat.string(total))，已用 \(ByteFormat.percent(client.quotaFraction * 100))")
         } else {
             Text("不限").foregroundStyle(.secondary)
         }

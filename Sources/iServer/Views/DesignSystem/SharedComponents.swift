@@ -1,5 +1,35 @@
 import SwiftUI
 
+/// Group related data on a single surface. Only the background casts a
+/// shadow, so the chart, text and native controls remain sharp.
+private struct DashboardPanel: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayScale) private var scale
+    let inset: CGFloat
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.dashboardRadius, style: .continuous)
+        content
+            .padding(inset)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                shape.fill(scheme == .dark ? Theme.underPage : Theme.canvas)
+                    .shadow(color: .black.opacity(scheme == .dark ? 0.14 : 0.055), radius: 3, y: 1)
+            }
+            .overlay {
+                shape.strokeBorder(Theme.border, lineWidth: contrast == .increased ? 1.5 : 1 / scale)
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+extension View {
+    func dashboardPanel(inset: CGFloat) -> some View {
+        modifier(DashboardPanel(inset: inset))
+    }
+}
+
 struct PanelHeader<Trailing: View>: View {
     var title: String
     var subtitle: String? = nil

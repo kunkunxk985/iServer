@@ -77,6 +77,7 @@ run_test ui-composition \
 
 run_test client-column \
   Sources/iServer/Models/APIModels.swift \
+  Sources/iServer/Views/DesignSystem/DashboardLayout.swift \
   Sources/iServer/Views/Pages/ClientList.swift \
   Sources/iServer/Views/Pages/ClientColumnShare.swift \
   Tests/ClientColumnRegression.swift

@@ -48,9 +48,14 @@ struct AppRootView: View {
         guard let window = NSApp.windows.first(where: { $0.isVisible && $0.frame.width >= 930 }) else {
             fail("Missing main window")
         }
+        // The fixture is launched from a shell and needs a key window for
+        // keyboard navigation, including when the editor presents a sheet.
+        NSApp.setActivationPolicy(.regular)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        await waitFor("a native secure field") { !controls(NSSecureTextField.self, in: window).isEmpty }
+        await waitFor("a focused test window with a native secure field") {
+            window.isKeyWindow && !controls(NSSecureTextField.self, in: window).isEmpty
+        }
         await checkLogin(in: window)
         let mac = Client(email: "mac@example.test", comment: "Desktop", used: 42, total: 100, online: true)
         let pad = Client(email: "pad@example.test", comment: "Tablet", used: 21, total: 100, online: false)
@@ -116,6 +121,7 @@ struct AppRootView: View {
               window.makeFirstResponder(table) else { fail("Cannot focus client table") }
         table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         try? await Task.sleep(for: .milliseconds(180))
+        await checkTableResizing(table, in: window)
         press("\r", code: 36, in: window)
         await waitFor("client sheet via Return") {
             window.attachedSheet?.isKeyWindow == true && model.inspectedClientID == mac.id
@@ -128,6 +134,33 @@ struct AppRootView: View {
         }
         print("PASS native controls, appearance, menu shortcuts, search, table, sidebar and client sheet")
         exit(0)
+    }
+
+    private func checkTableResizing(_ table: NSTableView, in window: NSWindow) async {
+        guard let visible = window.screen?.visibleFrame, visible.width >= 1600,
+              let list = table.enclosingScrollView else { return }
+        let original = window.frame
+        var wide = original
+        wide.origin.x = visible.minX
+        wide.size.width = min(visible.width, 2200)
+        window.setFrame(wide, display: true)
+        await waitFor("the client summary beside the table") {
+            let edge = list.convert(list.bounds, to: nil).maxX
+            return self.controls(NSScrollView.self, in: window).contains { scroll in
+                !scroll.isHiddenOrHasHiddenAncestor && scroll.bounds.width >= 380 &&
+                    scroll.convert(scroll.bounds, to: nil).minX > edge
+            }
+        }
+        guard table.window === window, table.selectedRow == 0, model.inspectedClientID == nil,
+              list.bounds.width <= 1350, table.tableColumns[1].width < list.bounds.width * 0.6 else {
+            fail("Wide table lost its selection or stretched the name past the summary")
+        }
+        window.setFrame(original, display: true)
+        await waitFor("the selected row after restoring the window") {
+            table.window === window && table.selectedRow == 0 &&
+                table.visibleRect.width >= table.bounds.width - 1
+        }
+        print("PASS wide client summary, column width and selection across resizing")
     }
 
     private func checkLogin(in window: NSWindow) async {
