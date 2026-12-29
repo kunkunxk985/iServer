@@ -7,6 +7,8 @@ enum Theme {
     // MARK: Colour
 
     static let accent = Color.accentColor
+    static let badgeGlyph = Color(nsColor: .windowBackgroundColor)
+    static let qrPaper = Color.white
 
     static let success = dynamic(light: 0x1E9E5A, dark: 0x3DC47E)
     static let warning = dynamic(light: 0xC97A0A, dark: 0xF0A73A)

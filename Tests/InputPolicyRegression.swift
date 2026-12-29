@@ -1,3 +1,6 @@
+#if canImport(IServerRegressionCore)
+@testable import IServerRegressionCore
+#endif
 import AppKit
 
 @main

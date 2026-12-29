@@ -11,7 +11,9 @@ struct XUIConnectionSheet: View {
     @State private var username = ""
     @State private var password = ""
     @State private var feedback: SheetVerificationFeedback = .idle
-    @State private var working = false
+    @State private var verificationTask: Task<Void, Never>?
+    @State private var saving = false
+    private var working: Bool { verificationTask != nil || saving }
 
     private var isConnected: Bool { model.settings.xuiReady }
     private var showsCredentialForm: Bool { !isConnected || editingCredentials }
@@ -27,14 +29,15 @@ struct XUIConnectionSheet: View {
         VStack(alignment: .leading, spacing: 18) {
             ModalSheetHeader(
                 title: showsCredentialForm ? "连接 3X-UI" : "管理 3X-UI",
-                disabled: working,
-                onClose: { dismiss() }
+                disabled: saving,
+                onClose: { cancelVerification(); dismiss() }
             )
 
             if !showsCredentialForm {
                 connectedManagementSection
             } else {
                 PanelConnectionFields(address: $baseUrl, username: $username, password: $password)
+                    .disabled(working)
 
                 if feedback != .idle {
                     SheetInlineFeedbackView(
@@ -48,8 +51,9 @@ struct XUIConnectionSheet: View {
                     Spacer()
 
                     Button("取消") {
+                        cancelVerification()
                         if isConnected && editingCredentials {
-                            feedback = .idle
+                            restoreFields()
                             editingCredentials = false
                         } else {
                             dismiss()
@@ -57,7 +61,7 @@ struct XUIConnectionSheet: View {
                     }
                     .buttonStyle(.bordered)
                     .keyboardShortcut(.cancelAction)
-                    .disabled(working)
+                    .disabled(saving)
 
                     Button("验证并连接", action: verifyAndConnect)
                         .buttonStyle(.glassProminent)
@@ -69,90 +73,73 @@ struct XUIConnectionSheet: View {
         }
         .padding(24)
         .frame(width: Theme.connectionSheetWidth)
-        .interactiveDismissDisabled(working)
+        .interactiveDismissDisabled(saving)
         .animation(
             reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.88),
             value: editingCredentials
         )
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: feedback)
-        .onAppear {
-            baseUrl = model.settings.xuiBaseUrl
-            username = model.settings.xuiUsername
-            password = model.settings.xuiPassword
+        .onAppear { restoreFields() }
+        .onDisappear {
+            cancelVerification()
+            password = ""
         }
     }
 
+    private func restoreFields() {
+        baseUrl = model.settings.xuiBaseUrl
+        username = model.settings.xuiUsername
+        password = model.settings.xuiPassword
+    }
+
+    private func cancelVerification() {
+        verificationTask?.cancel()
+        verificationTask = nil
+        feedback = .idle
+    }
+
     private var connectedManagementSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 10) {
-                Circle()
-                    .fill(model.overview.xui?.error == nil ? Theme.success : Theme.danger)
-                    .frame(width: 8, height: 8)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(SettingsMasking.xuiSummary(settings: model.settings))
-                        .font(Theme.ui(14, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Text(model.overview.xui?.error ?? "已配置面板连接")
-                        .font(Theme.ui(12))
-                        .foregroundStyle(model.overview.xui?.error == nil ? Theme.secondaryText : Theme.pillDangerText)
-                        .lineLimit(2)
-                }
-                Spacer(minLength: 8)
+        ConnectionManagementSection(
+            summary: SettingsMasking.xuiSummary(settings: model.settings),
+            configuredText: "已配置面板连接",
+            error: model.overview.xui?.error,
+            feedback: feedback,
+            onCopyDiagnostic: { model.copyDiagnosticSummary(for: "3X-UI") }
+        ) {
+            Button("修改地址或账号") {
+                feedback = .idle
+                restoreFields()
+                editingCredentials = true
             }
-            .padding(14)
-            .background(Theme.sheetFieldFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Theme.border, lineWidth: 1)
-            )
+            .buttonStyle(.borderless)
+            .disabled(working)
 
-            if feedback != .idle {
-                SheetInlineFeedbackView(
-                    feedback: feedback,
-                    onCopyDiagnostic: { model.copyDiagnosticSummary(for: "3X-UI") }
-                )
-                .transition(.opacity)
+            Button("断开", role: .destructive) {
+                Task { await disconnectService() }
             }
+            .buttonStyle(.borderless)
+            .disabled(working)
 
-            HStack(spacing: 12) {
-                Button("修改地址或账号") {
-                    feedback = .idle
-                    editingCredentials = true
-                }
-                .buttonStyle(.borderless)
-                .disabled(working)
+            Spacer()
 
-                Button("断开", role: .destructive) {
-                    Task { await disconnectService() }
-                }
-                .buttonStyle(.borderless)
-                .disabled(working)
-
-                Spacer()
-
-                Button("重连测试") {
-                    Task { await runVerification(closeOnPass: false) }
-                }
-                .buttonStyle(.bordered)
-                .disabled(working)
-
-                Button("完成") { dismiss() }
-                    .buttonStyle(.glassProminent)
-                    .keyboardShortcut(.defaultAction)
+            if verificationTask != nil && !saving {
+                Button("取消测试", action: cancelVerification)
+                    .buttonStyle(.bordered)
+                    .keyboardShortcut(.cancelAction)
+            } else {
+                Button("重连测试") { verify(model.settings, saveOnSuccess: false) }
+                    .buttonStyle(.bordered)
                     .disabled(working)
             }
+
+            Button("完成") { dismiss() }
+                .buttonStyle(.glassProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(working)
         }
     }
 
     private func verifyAndConnect() {
-        Task { await runVerification(closeOnPass: true) }
-    }
-
-    private func runVerification(closeOnPass: Bool) async {
-        guard !working else { return }
-        working = true
-        feedback = .running("正在验证面板连通性…")
-
         var candidate = model.settings
         candidate.xuiBaseUrl = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         candidate.xuiUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -160,31 +147,43 @@ struct XUIConnectionSheet: View {
         candidate.xuiApiToken = ""
         candidate.xuiTwoFactor = ""
 
-        let started = ContinuousClock.now
-        do {
-            _ = try await XUIClient.fetch(candidate)
-            let elapsed = ContinuousClock.now - started
-            let ms = max(1, Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000))
-            let didSave = await model.saveSettings(candidate)
-            working = false
-            guard didSave else {
-                feedback = .failed("无法写入本机设置文件，请检查目录权限。")
-                return
+        verify(candidate, saveOnSuccess: true)
+    }
+
+    private func verify(_ candidate: AppSettings, saveOnSuccess: Bool) {
+        guard !working else { return }
+        feedback = .running("正在验证面板连通性…")
+        verificationTask = Task {
+            defer { if !Task.isCancelled { verificationTask = nil } }
+            let started = ContinuousClock.now
+            do {
+                try await XUIClient.verifyConnection(candidate)
+                try Task.checkCancellation()
+                let verified = SheetVerificationFeedback.passed(since: started)
+                if saveOnSuccess {
+                    saving = true
+                    defer { saving = false }
+                    guard await model.saveSettings(candidate) else {
+                        feedback = .failed("无法写入本机设置文件，请检查目录权限。")
+                        return
+                    }
+                }
+                try Task.checkCancellation()
+                feedback = verified
+                if saveOnSuccess {
+                    try await Task.sleep(for: .milliseconds(420))
+                    dismiss()
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                feedback = .failed(XUIError.safeMessage(error))
             }
-            feedback = .passed(milliseconds: ms)
-            if closeOnPass {
-                try? await Task.sleep(for: .milliseconds(420))
-                dismiss()
-            }
-        } catch {
-            working = false
-            feedback = .failed(XUIError.safeMessage(error))
         }
     }
 
     private func disconnectService() async {
         guard !working else { return }
-        working = true
+        saving = true
         feedback = .running("正在清除本机连接…")
         var cleared = model.settings
         cleared.xuiBaseUrl = ""
@@ -193,7 +192,7 @@ struct XUIConnectionSheet: View {
         cleared.xuiApiToken = ""
         cleared.xuiTwoFactor = ""
         let didSave = await model.saveSettings(cleared)
-        working = false
+        saving = false
         if didSave {
             baseUrl = ""
             username = ""

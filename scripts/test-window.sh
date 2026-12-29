@@ -22,12 +22,13 @@ PLIST
 
 # Substitute only the startup/data-loading view. Use the actual App, commands,
 # navigation, toolbar, pages and sheets. The fixture never restores credentials.
+swiftui_sources "$work/src"
 sources=()
-while IFS= read -r source; do sources+=("$source"); done < <(
-    find Sources/iServer -name '*.swift' ! -name AppRootView.swift | sort
-)
-xcrun swiftc -swift-version 6 -parse-as-library -j 6 -sdk "$SDKROOT" \
-    -target "$(uname -m)-apple-macosx26.0" "${sources[@]}" Tests/NativeWindowRegression.swift \
+for file in "${SWIFTUI_SOURCES[@]}"; do
+    if [[ "$file" != */AppRootView.swift ]]; then sources+=("$file"); fi
+done
+"$SWIFTC" "${SWIFT_FLAGS[@]}" -parse-as-library \
+    "${sources[@]}" Tests/NativeWindowRegression.swift \
     -o "$app/MacOS/WindowCheck"
 unset ISERVER_SNAPSHOT_DIR ISERVER_SNAPSHOT_APPEARANCE
 HOME="$work/home" CFFIXED_USER_HOME="$work/home" \

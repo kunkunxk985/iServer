@@ -55,15 +55,13 @@ enum BWHClient {
     /// Live metrics and usage history belong to the subsequent overview refresh.
     static func verifyConnection(_ settings: AppSettings) async throws {
         let raw = try await callData("getServiceInfo", settings: settings, timeout: 20, recordFailure: true)
-        let info: [String: Any]
-        do {
-            info = try decode(raw, route: "/v1/getServiceInfo")
-        } catch BWHError.api {
-            // The login UI must never echo a remote diagnostic containing credentials.
-            throw BWHError.api("")
-        }
-        guard JSONValue.string(info["error"]) == "0",
-              !JSONValue.string(info["hostname"]).isEmpty || !JSONValue.string(info["plan"]).isEmpty
+        _ = try serviceInfo(raw)
+        ConnectionDiagnostics.clear(for: "Bandwagon")
+    }
+
+    private static func serviceInfo(_ data: Data) throws -> [String: Any] {
+        let info = try decode(data, route: "/v1/getServiceInfo")
+        guard !JSONValue.string(info["hostname"]).isEmpty || !JSONValue.string(info["plan"]).isEmpty
                 || info["plan_monthly_data"] is NSNumber else {
             _ = ConnectionDiagnostics.record(
                 service: "Bandwagon", stage: "确认主机信息", route: "/v1/getServiceInfo",
@@ -71,10 +69,10 @@ enum BWHClient {
             )
             throw BWHError.invalidResponse
         }
-        ConnectionDiagnostics.clear(for: "Bandwagon")
+        return info
     }
 
-    static func fetch(_ settings: AppSettings) async throws -> (BWHOverview, [HistoryPoint]) {
+    static func fetch(_ settings: AppSettings) async throws -> (BWHOverview, [HistoryPoint]?) {
         // All three calls start together. `ve_used_disk_space_b` and
         // `ve_status` are NOT part of getServiceInfo — KiwiVM only reports
         // them from getLiveServiceInfo, and only on KVM — and KiwiVM
@@ -85,15 +83,23 @@ enum BWHClient {
         async let infoRaw = callData("getServiceInfo", settings: settings, timeout: 20, recordFailure: true)
         async let liveRaw = optionalData("getLiveServiceInfo", settings: settings, timeout: 45)
         async let statsRaw = optionalData("getRawUsageStats", settings: settings, timeout: 40)
-        let info = try decode(try await infoRaw, route: "/v1/getServiceInfo")
+        let info = try serviceInfo(try await infoRaw)
         ConnectionDiagnostics.clear(for: "Bandwagon")
         let (liveBytes, statsBytes) = await (liveRaw, statsRaw)
         let live = liveBytes.flatMap { try? decode($0, route: nil) } ?? [:]
-        let stats = statsBytes.flatMap { try? decode($0, route: nil) } ?? [:]
+        let stats = statsBytes.flatMap { try? decode($0, route: nil) }
 
         let multiplier = max(JSONValue.double(info["monthly_data_multiplier"]), 1)
-        let used = Int(Double(JSONValue.int(info["data_counter"])) * multiplier)
-        let quota = Int(Double(JSONValue.int(info["plan_monthly_data"])) * multiplier)
+        func scaledBytes(_ value: Any?) throws -> Int {
+            let bytes = max(0, JSONValue.int(value))
+            if multiplier == 1 { return bytes }
+            guard let scaled = Int(exactly: (Double(bytes) * multiplier).rounded(.towardZero)) else {
+                throw BWHError.invalidResponse
+            }
+            return scaled
+        }
+        let used = try scaledBytes(info["data_counter"])
+        let quota = try scaledBytes(info["plan_monthly_data"])
         let ips = JSONValue.array(info["ip_addresses"]).map(JSONValue.string)
         let overview = BWHOverview(
             configured: true,
@@ -124,14 +130,20 @@ enum BWHClient {
             diskUsedBytes: diskUsed(live)
         )
 
-        var history: [HistoryPoint] = []
-        if !stats.isEmpty {
-            let rows = JSONValue.array(stats["data"]).isEmpty ? JSONValue.array(stats["array"]) : JSONValue.array(stats["data"])
-            history = rows.compactMap(parseRow)
-            history.sort { ($0.t ?? 0) < ($1.t ?? 0) }
-            history = merged(history, limit: 2_000)
+        return (overview, stats.flatMap(history))
+    }
+
+    /// nil means unavailable. Only an explicit empty collection clears the chart.
+    private static func history(_ stats: [String: Any]) -> [HistoryPoint]? {
+        let collections = [stats["data"], stats["array"]].compactMap { raw -> [Any]? in
+            guard raw is [Any] || raw is [String: Any] else { return nil }
+            return JSONValue.array(raw)
         }
-        return (overview, history)
+        guard let rows = collections.first(where: { !$0.isEmpty }) else {
+            return collections.isEmpty ? nil : []
+        }
+        let history = rows.compactMap(parseRow).sorted { ($0.t ?? 0) < ($1.t ?? 0) }
+        return history.isEmpty ? nil : merged(history, limit: 2_000)
     }
 
     private static func diskUsed(_ live: [String: Any]) -> Int? {
@@ -179,17 +191,11 @@ enum BWHClient {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        let body = [
-            "veid": settings.bwhVeid,
-            "api_key": settings.bwhApiKey,
-        ]
-        .map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? $0.value)" }
-        .joined(separator: "&")
-        request.httpBody = body.data(using: .utf8)
+        request.httpBody = FormEncoding.body(["veid": settings.bwhVeid, "api_key": settings.bwhApiKey])
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            (data, response) = try await URLSession.shared.data(for: request, delegate: ServiceRedirectPolicy.shared)
         } catch {
             if recordFailure {
                 _ = ConnectionDiagnostics.record(
@@ -219,7 +225,8 @@ enum BWHClient {
     }
 
     private static func decode(_ data: Data, route: String?) throws -> [String: Any] {
-        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let code = Int(JSONValue.string(obj["error"])) else {
             if let route {
                 _ = ConnectionDiagnostics.record(
                     service: "Bandwagon",
@@ -231,8 +238,9 @@ enum BWHClient {
             }
             throw BWHError.invalidResponse
         }
-        if JSONValue.int(obj["error"]) != 0 {
-            let err = BWHError.api(JSONValue.string(obj["message"]))
+        if code != 0 {
+            // A provider error message can echo the POST body.
+            let err = BWHError.api("")
             if let route {
                 _ = ConnectionDiagnostics.record(
                     service: "Bandwagon",
@@ -259,8 +267,8 @@ enum BWHClient {
             var outbound = 0
             var cpuTotal = 0.0
             for offset in index..<end {
-                inbound += points[offset].inbound ?? 0
-                outbound += points[offset].out ?? 0
+                inbound = TrafficBytes.add(inbound, points[offset].inbound ?? 0)
+                outbound = TrafficBytes.add(outbound, points[offset].out ?? 0)
                 cpuTotal += points[offset].cpu ?? 0
             }
             folded.append(HistoryPoint(
@@ -275,27 +283,22 @@ enum BWHClient {
     }
 
     private static func parseRow(_ row: Any) -> HistoryPoint? {
+        func point(_ time: Int, _ cpu: Any?, _ inbound: Any?, _ outbound: Any?) -> HistoryPoint? {
+            guard let timestamp = UnixTimestamp.seconds(time), inbound != nil || outbound != nil,
+                  let received = JSONValue.parsedInt(inbound ?? 0), received >= 0,
+                  let sent = JSONValue.parsedInt(outbound ?? 0), sent >= 0 else { return nil }
+            return HistoryPoint(t: timestamp, inbound: received, out: sent, cpu: JSONValue.double(cpu))
+        }
         if let dict = row as? [String: Any] {
             var ts = JSONValue.int(dict["timestamp"])
             if ts == 0 { ts = JSONValue.int(dict["time"]) }
             if ts == 0 { ts = JSONValue.int(dict["t"]) }
-            if ts > 1_000_000_000_000 { ts /= 1000 }
-            if ts <= 0 { return nil }
-            return HistoryPoint(
-                t: ts,
-                inbound: JSONValue.int(dict["network_in_bytes"] ?? dict["net_in"] ?? dict["network_in"]),
-                out: JSONValue.int(dict["network_out_bytes"] ?? dict["net_out"] ?? dict["network_out"]),
-                cpu: JSONValue.double(dict["cpu"] ?? dict["cpu_usage"])
-            )
+            return point(ts, dict["cpu"] ?? dict["cpu_usage"],
+                         dict["network_in_bytes"] ?? dict["net_in"] ?? dict["network_in"],
+                         dict["network_out_bytes"] ?? dict["net_out"] ?? dict["network_out"])
         }
         if let arr = row as? [Any], arr.count >= 3 {
-            var ts = JSONValue.int(arr[0])
-            if ts > 1_000_000_000_000 { ts /= 1000 }
-            if ts <= 0 { return nil }
-            let cpu = JSONValue.double(arr[1])
-            let netIn = arr.count >= 4 ? JSONValue.int(arr[arr.count - 2]) : 0
-            let netOut = arr.count >= 4 ? JSONValue.int(arr[arr.count - 1]) : JSONValue.int(arr[2])
-            return HistoryPoint(t: ts, inbound: netIn, out: netOut, cpu: cpu)
+            return point(JSONValue.int(arr[0]), arr[1], arr.count >= 4 ? arr[arr.count - 2] : nil, arr.last)
         }
         return nil
     }

@@ -1,3 +1,7 @@
+#if canImport(IServerRegressionCore)
+@testable import IServerRegressionCore
+#endif
+import AppKit
 import Foundation
 @main struct HTTPRegression {
  @MainActor static func main() async {
@@ -7,6 +11,80 @@ import Foundation
    settings.xuiPassword = "p&+= fixture"
    settings.xuiTwoFactor = "123456"
    let expected = CommandLine.arguments[2]
+   if expected == "test-session" {
+     settings.xuiTwoFactor = ""
+     do {
+       let model = AppModel()
+       model.settings = settings
+       let overview = try await XUIClient.fetch(settings)
+       model.overview.xui = overview
+       guard let client = overview.clients?.first else { exit(1) }
+       model.inspectedClientID = client.id
+       let pasteboard = NSPasteboard.withUniqueName()
+       defer { pasteboard.releaseGlobally() }
+       for format in [SubscriptionLink.Format.clash, .standard] {
+         model.inspectedLinkFormat = format
+         let path = format == .clash ? "clash" : "sub"
+         guard await model.copyInspectedSubscriptionLink(to: pasteboard),
+               pasteboard.string(forType: .string) == "https://sub.example/\(path)/sub-fixture" else {
+           print("FAIL ⌘C ignored the selected subscription format"); exit(1)
+         }
+       }
+       model.quotaFieldFocused = true
+       let blocked = await model.copyInspectedSubscriptionLink(to: pasteboard)
+       guard !blocked, model.subscriptionCopyCount == 2 else { exit(1) }
+       try await XUIClient.verifyConnection(settings)
+       await XUIClient.forgetSession()
+       _ = try await XUIClient.fetch(settings)
+       print("PASS selected subscription format, editor focus, fresh login for verification and disconnect cleanup")
+     } catch { print("FAIL session fixture: \(error)"); exit(1) }
+     return
+   }
+   if expected == "partial-history" {
+     var bwh = AppSettings()
+     bwh.bwhApiBase = "http://127.0.0.1:" + CommandLine.arguments[1] + "/bwh?discard=this"
+     bwh.bwhVeid = "123456"
+     bwh.bwhApiKey = "key+abc&= /中文"
+     let model = AppModel()
+     model.settings = bwh
+     for n in 1...7 {
+       await model.load()
+       precondition(model.overview.bwh?.hostname == "fixture.test" && model.overview.bwh?.error == nil)
+       precondition(model.overview.bwhHistory?.count == (n == 7 ? 0 : 1))
+       precondition((model.forecast == nil) == (n == 7))
+       precondition(model.todayTotalBytes == (n == 7 ? nil : 5))
+       precondition(OverviewCacheStore.load()?.bwhHistory == model.overview.bwhHistory)
+     }
+     print("PASS reserved form characters and history retained through HTTP failures, HTML and bad rows until explicit empty")
+     return
+   }
+   if expected == "session-write" || expected == "write-error" {
+     settings.xuiTwoFactor = ""
+     settings.xuiBaseUrl = "  " + settings.xuiBaseUrl + "/panel/?skip=query  "
+     do {
+       let data = try await XUIClient.fetch(settings)
+       guard let client = data.clients?.first else { exit(1) }
+       try await XUIClient.updateClient(settings, client: client, changes: ClientChanges(enable: false))
+       guard expected == "session-write" else { exit(1) }
+       try await XUIClient.resetTraffic(settings, client: client)
+     } catch XUIError.http(500) where expected == "write-error" {
+     } catch {
+       print("FAIL write session: \(error)"); exit(1)
+     }
+     print("PASS write retry policy " + expected)
+     return
+   }
+   if expected == "login-html" || expected == "csrf-html" {
+     do {
+       _ = try await XUIClient.fetch(settings)
+       exit(1)
+     } catch XUIError.invalidResponse {
+       let record = ConnectionDiagnostics.latest(for: "3X-UI")
+       precondition(record?.stage.contains("解析") == true)
+     } catch { print("FAIL invalid response: \(error)"); exit(1) }
+     print("PASS diagnostics for " + expected)
+     return
+   }
    if expected.hasPrefix("connect-") {
      settings.bwhApiBase = "http://127.0.0.1:" + CommandLine.arguments[1] + "/bwh"
      settings.bwhVeid = "123456"
@@ -15,7 +93,9 @@ import Foundation
        try await BWHClient.verifyConnection(settings)
        guard expected == "connect-valid" else { print("FAIL accepted invalid service"); exit(1) }
      } catch BWHError.api(let message) where expected == "connect-rejected" && message.isEmpty {
-     } catch BWHError.invalidResponse where expected == "connect-malformed" {
+     } catch BWHError.invalidResponse where ["connect-malformed", "connect-empty", "connect-html"].contains(expected) {
+       precondition(ConnectionDiagnostics.latest(for: "Bandwagon")?.stage.contains("解析") == true)
+     } catch BWHError.http(307) where expected == "connect-redirect" {
      } catch {
        print("FAIL unexpected service validation result"); exit(1)
      }

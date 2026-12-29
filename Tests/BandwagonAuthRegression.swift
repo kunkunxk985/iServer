@@ -1,3 +1,6 @@
+#if canImport(IServerRegressionCore)
+@testable import IServerRegressionCore
+#endif
 import AppKit
 import Foundation
 import WebKit
@@ -21,7 +24,12 @@ struct BandwagonAuthRegression {
         guard let argument = CommandLine.arguments.dropFirst().first, let port = Int(argument) else {
             fail("Run through Tests/bwh_auth_fixture.py")
         }
-        try await exerciseWebKit(port: port)
+        // Each scenario owns a non-persistent view and separate server counters.
+        // Overlap independent page waits, leaving all WebKit calls on MainActor.
+        async let verification: Void = verifyChallenges(port: port)
+        async let cancellation: Void = verifyRecovery(port: port)
+        async let discovery: Void = verifyServiceDiscovery(port: port)
+        _ = try await (verification, cancellation, discovery)
         print("PASS login policy, live WebKit device verification, retry, cancellation, service discovery and selection")
     }
 
@@ -75,6 +83,14 @@ struct BandwagonAuthRegression {
     }
 
     private static func verifySanitizedDiagnostics() {
+        let privateRoute = ConnectionDiagnostics.sanitizeRoute(
+            "https://example.test/secret-base/panel/api/clients/resetTraffic/somebody?key=test")
+        require(privateRoute == "/panel/api/clients/resetTraffic/:client", "Custom panel path should be private")
+        let scrubbed = ConnectionDiagnostics.redact(
+            "12:34:56 ::1 [fe80::abcd%en0]:2053 2001:db8::1 ::ffff:192.0.2.1 overlap-secret ::1.",
+            extraSecrets: ["overlap", "overlap-secret"])
+        require(scrubbed == "12:34:56 [已脱敏IP] [已脱敏IP] [已脱敏IP] [已脱敏IP] [已脱敏] [已脱敏IP].",
+                "IPv6 variants must be private without hiding clock times or leaving suffixes")
         let dirtyRoute = "/panel/api/clients/update/alice@example.com?api_key=private_SecretKey1234567890123456&veid=1849201&action=products"
         let record = ConnectionDiagnosticRecord(
             service: "Bandwagon",
@@ -142,19 +158,20 @@ struct BandwagonAuthRegression {
     }
 
     @MainActor
-    private static func exerciseWebKit(port: Int) async throws {
-        func start(_ scenario: String, password: String = "fixture-password") -> BandwagonWebAuthCoordinator {
-            let url = URL(string: "http://127.0.0.1:\(port)/clientarea.php?scenario=\(scenario)")!
-            let coordinator = BandwagonWebAuthCoordinator(loginURL: url)
-            var input = password
-            coordinator.startLogin(email: "tester@example.test", password: &input)
-            require(input.isEmpty && !coordinator.isTimeoutPaused, "Clear password and arm timeout at login")
-            return coordinator
-        }
+    private static func start(_ scenario: String, port: Int) -> BandwagonWebAuthCoordinator {
+        let url = URL(string: "http://127.0.0.1:\(port)/clientarea.php?scenario=\(scenario)")!
+        let coordinator = BandwagonWebAuthCoordinator(loginURL: url)
+        var input = "fixture-password"
+        coordinator.startLogin(email: "tester@example.test", password: &input)
+        require(input.isEmpty && !coordinator.isTimeoutPaused, "Clear password and arm timeout at login")
+        return coordinator
+    }
 
+    @MainActor
+    private static func verifyChallenges(port: Int) async throws {
         for scenario in ["classic", "classic-header", "classic-note", "classic-wait",
                          "simple", "retry", "totp", "delayed", "spa", "late", "split", "multiple", "challenge-403"] {
-            let auth = start(scenario)
+            let auth = start(scenario, port: port)
             let expected: BandwagonVerification = scenario == "totp" ? .authenticator : .email
             try await waitFor(scenario, auth) { auth.phase == .verificationRequired(expected) }
             require(auth.isTimeoutPaused && auth.webView != nil, "Verification must keep the original page and pause timeout")
@@ -181,29 +198,32 @@ struct BandwagonAuthRegression {
             }
             require(auth.takeService() == nil, "Credentials must be consumed just once")
         }
+    }
 
+    @MainActor
+    private static func verifyRecovery(port: Int) async throws {
         for scenario in ["expired", "consent", "external-code"] {
-            let auth = start(scenario)
+            let auth = start(scenario, port: port)
             let expected: BandwagonCodeStatus = scenario == "expired" ? .expired : .webpage
             try await waitFor(scenario, auth) { auth.codeStatus == expected }
             require(!auth.codeStatus.acceptsInput && auth.isTimeoutPaused, "Preserve provider-only verification")
             auth.cancelVerification()
         }
 
-        let unknown = start("unrecognized")
+        let unknown = start("unrecognized", port: port)
         try await waitFor("post-code review", unknown) { unknown.codeStatus == .available }
         try await submitFixture(unknown, valid: true)
         try await waitFor("unrecognized landing page", unknown) { unknown.codeStatus == .review }
         require(unknown.isTimeoutPaused && !unknown.codeStatus.acceptsInput, "Keep manual review without asking for another code")
         unknown.destroySession()
 
-        let overlay = start("overlay")
+        let overlay = start("overlay", port: port)
         try await waitFor("visible overlay", overlay) { overlay.codeStatus == .available }
         try await Task.sleep(for: .seconds(2))
         require(overlay.isTimeoutPaused && overlay.codeStatus == .webpage, "Removing a prompt does not confirm login")
         overlay.destroySession()
 
-        let cancelled = start("cancel")
+        let cancelled = start("cancel", port: port)
         try await waitFor("cancel", cancelled) { cancelled.isTimeoutPaused }
         let oldView = cancelled.webView
         cancelled.cancelVerification()
@@ -218,7 +238,7 @@ struct BandwagonAuthRegression {
         require(cancelled.webView == nil && wrong.isEmpty, "Failed attempt must discard the browser")
 
         for scenario in ["logout-only", "shell", "external", "captcha"] {
-            let auth = start(scenario)
+            let auth = start(scenario, port: port)
             try await waitFor(scenario, auth) { auth.isTimeoutPaused }
             if scenario == "captcha" {
                 require(auth.phase == .verificationRequired(.security), "Manual CAPTCHA required")
@@ -229,7 +249,7 @@ struct BandwagonAuthRegression {
                 auth.destroySession()
             }
         }
-        let humanCheck = start("captcha-403")
+        let humanCheck = start("captcha-403", port: port)
         try await waitFor("403 with a user challenge", humanCheck) {
             humanCheck.phase == .verificationRequired(.security)
         }
@@ -238,7 +258,10 @@ struct BandwagonAuthRegression {
         ) as? Bool
         require(blank == true, "A denied form must never be prefilled")
         humanCheck.cancelVerification()
+    }
 
+    @MainActor
+    private static func verifyServiceDiscovery(port: Int) async throws {
         for (scenario, stage, route) in [
             ("entry-403", "打开登录页", "/clientarea.php"),
             ("login-form-403", "打开登录页", "/clientarea.php"),
@@ -246,7 +269,7 @@ struct BandwagonAuthRegression {
             ("code-403", "登录验证", "/account"),
             ("list-403", "读取主机列表", "/services")
         ] {
-            let auth = start(scenario)
+            let auth = start(scenario, port: port)
             if scenario == "code-403" {
                 try await waitFor("enter verification", auth) { auth.codeStatus == .available }
                 try await submitFixture(auth, valid: true)
@@ -261,11 +284,11 @@ struct BandwagonAuthRegression {
             require(auth.webView == nil && !auth.isTimeoutPaused, "A plain 403 must end the attempt")
         }
 
-        for scenario in ["form", "legacy"] {
-            try await expectReady(scenario, start(scenario))
+        for scenario in ["form", "legacy", "named-controls"] {
+            try await expectReady(scenario, start(scenario, port: port))
         }
         for scenario in ["no-export", "malformed", "forbidden", "external-export"] {
-            let auth = start(scenario)
+            let auth = start(scenario, port: port)
             try await waitFor(scenario, auth, expectingFailure: true) { auth.lastDiagnostic != nil }
             guard case .failed(let message) = auth.phase else { fail("Missing list diagnostic") }
             require(!message.contains("已停用") && !message.contains("空的主机"), "Unrecognized list must not mean no VPS")

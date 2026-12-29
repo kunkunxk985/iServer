@@ -1,3 +1,6 @@
+#if canImport(IServerRegressionCore)
+@testable import IServerRegressionCore
+#endif
 import Foundation
 
 @main
@@ -113,6 +116,38 @@ struct TrafficChartRegression {
             fail("24-hour summary must report aggregated hourly totals and peak")
         }
 
+        for extreme: Double in [.infinity, -.infinity, .nan, .greatestFiniteMagnitude] {
+            precondition(TrafficChartData.niceAxisMaximum(extreme).isFinite)
+        }
+        let sparse = TrafficChartData.samples(from: [
+            HistoryPoint(t: 1, inbound: 1, out: 1),
+            HistoryPoint(t: 253_402_300_799, inbound: 5, out: 2),
+            HistoryPoint(t: .max, inbound: 42, out: 42),
+        ])
+        precondition(sparse.count == 2)
+        precondition(TrafficChartData.hourlyBuckets(from: sparse).count == 2)
+        precondition(TrafficChartData.dailyBuckets(from: sparse).map(\.inbound) == [1, 5])
+        precondition(TrafficChartData.monthlyBuckets(from: sparse).count == 2)
+        precondition(TrafficChartData.axisDates(for: sparse, range: .all).count == 2)
+        var pacific = Calendar(identifier: .gregorian)
+        pacific.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        let repeatedHours = ["2025-11-02T08:30:00Z", "2025-11-02T09:30:00Z"].map { iso in
+            TrafficSample(timestamp: Int(ISO8601DateFormatter().date(from: iso)!.timeIntervalSince1970),
+                          inbound: 4, outbound: 3)
+        }
+        let fall = TrafficChartData.hourlyBuckets(from: repeatedHours, calendar: pacific)
+        precondition(fall.count == 2 && fall[1].hourStart.timeIntervalSince(fall[0].hourStart) == 3600)
+        precondition(fall.map(\.inbound) == [4, 4])
+        let now = Int(Date().timeIntervalSince1970)
+        let today = TrafficChartData.recentDays(from: [
+            HistoryPoint(t: now, inbound: 1, out: 3),
+            HistoryPoint(t: now * 1000, inbound: 4, out: 8),
+            HistoryPoint(t: now - 2 * 86400, inbound: .max, out: .max),
+        ])
+        precondition(TrafficChartData.todayTotal(from: today) == 12)
+        precondition(TrafficChartData.todayTotal(from: Array(today.dropLast())) == nil)
+        precondition(TrafficBytes.add(.max, 1) == .max)
+        print("PASS bounded chart gaps, DST fallback, duplicate timestamps and saturated byte counts")
         let cache = TrafficSampleCache()
         // Same calendar day in UTC and common runner timezones (base+7_200 crossed UTC midnight).
         let sameDay = 1_704_067_200 // 2024-01-01 00:00:00 UTC
@@ -125,7 +160,12 @@ struct TrafficChartRegression {
             HistoryPoint(t: sameDay + 3_600, inbound: 80, out: 2),
         ]
         let originalBuckets = cache.buckets(for: originalPoints, range: .week)
+        let oldSummary = cache.summary(for: originalPoints, range: .week)
+        let oldAxis = cache.axisDates(for: originalPoints, range: .week)
+        precondition(cache.axisDates(for: sparse.map { HistoryPoint(t: $0.timestamp) }, range: .week) != oldAxis)
         let changedBuckets = cache.buckets(for: changedPoints, range: .week)
+        precondition(cache.summary(for: changedPoints, range: .week) != oldSummary)
+        precondition(cache.summary(for: changedPoints, range: .week) == TrafficChartData.summary(for: changedBuckets))
         guard originalBuckets.first?.inbound == 30,
               changedBuckets.first?.inbound == 90 else {
             fail("bucket cache must invalidate when same-count sample values change")

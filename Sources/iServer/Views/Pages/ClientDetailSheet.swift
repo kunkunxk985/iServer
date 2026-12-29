@@ -1,5 +1,4 @@
 import AppKit
-import CoreImage.CIFilterBuiltins
 import SwiftUI
 
 /// System sheet for subscriptions, usage and limits. Writes always require
@@ -9,25 +8,12 @@ struct ClientDetailSheet: View {
     let clientID: String
     var followsClientList = false
 
-    @State private var link: LinkState = .loading
-    @State private var linkFormat: SubscriptionLink.Format = .standard
-    @State private var linkCopied = false
-    @State private var qrCopied = false
     @State private var working = false
     @State private var errorMessage: String?
     @State private var notice: String?
     @State private var pending: PendingAction?
 
     @State private var editing = false
-    @FocusState private var quotaFocused: Bool
-    @State private var form = LimitsForm()
-    @State private var formStart = LimitsForm()
-
-    private enum LinkState: Equatable {
-        case loading
-        case ready([SubscriptionLink])
-        case unavailable(String)
-    }
 
     private struct PendingAction: Identifiable {
         enum Kind { case enable(Bool), reset, save(ClientChanges) }
@@ -50,7 +36,6 @@ struct ClientDetailSheet: View {
         }
         .frame(maxWidth: .infinity, maxHeight: 700)
         .interactiveDismissDisabled(working || editing || pending != nil)
-        .onDisappear { model.quotaFieldFocused = false }
         .alert(pending?.title ?? "", isPresented: showingConfirmation, presenting: pending) { action in
             Button("取消", role: .cancel) {
                 pending = nil
@@ -77,9 +62,6 @@ struct ClientDetailSheet: View {
         }
         if editing {
             editing = false
-            if let client = model.overview.xui?.clients?.first(where: { $0.id == clientID }) {
-                resetForm(client)
-            }
             return
         }
         model.inspectedClientID = nil
@@ -119,44 +101,25 @@ struct ClientDetailSheet: View {
                 .padding(.bottom, 14)
             CardDivider()
 
-            ViewThatFits(in: .vertical) {
+            ScrollView {
                 modalSections(client)
-                ScrollView {
-                    modalSections(client)
-                }
             }
+            .scrollBounceBehavior(.basedOnSize)
 
             CardDivider()
             footerBar
                 .padding(.horizontal, 22)
                 .padding(.vertical, 12)
         }
-        .task(id: "\(client.id)|\(client.subId ?? "")") {
-            resetForm(client)
-            linkCopied = false
-            qrCopied = false
-            errorMessage = nil
-            notice = nil
-            link = .loading
-            await loadLink(client)
-        }
         .onAppear {
-            resetForm(client)
             if DevSnapshot.directory != nil { editing = true }
-        }
-        .onChange(of: quotaFocused) { _, focused in
-            model.quotaFieldFocused = focused
-        }
-        .onChange(of: model.subscriptionCopyCount) { _, _ in
-            linkCopied = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { linkCopied = false }
         }
     }
 
     private func modalSections(_ client: Client) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             stats(client)
-            subscription(client)
+            ClientSubscriptionView(client: client)
             management(client)
             if let errorMessage {
                 StatusBanner(
@@ -288,113 +251,6 @@ struct ClientDetailSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: - 订阅
-
-    private func subscription(_ client: Client) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 10) {
-                sectionTitle("订阅")
-                if case .ready = link {
-                    Text("⌘C 快速复制")
-                        .font(Theme.label)
-                        .foregroundStyle(Theme.tertiaryText)
-                }
-                Spacer()
-                if case .ready(let links) = link, links.count > 1 {
-                    Picker("订阅格式", selection: $linkFormat) {
-                        ForEach(links.map(\.format), id: \.self) { item in
-                            Text(item.title).tag(item)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                }
-            }
-
-            switch link {
-            case .loading:
-                SubscriptionLinkSkeleton()
-            case .unavailable(let reason):
-                Text(reason)
-                    .font(Theme.ui(12.5))
-                    .foregroundStyle(Theme.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            case .ready(let links):
-                let current = links.first { $0.format == linkFormat } ?? links[0]
-                let url = current.url
-                HStack(alignment: .center, spacing: 14) {
-                    QRCodeView(text: url)
-                        .frame(width: 96, height: 96)
-                    VStack(alignment: .leading, spacing: 9) {
-                        Text(current.format.hint)
-                            .font(Theme.ui(12))
-                            .foregroundStyle(Theme.secondaryText)
-                        Text(url)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .textSelection(.enabled)
-                            .lineLimit(2)
-                            .truncationMode(.middle)
-                            .fixedSize(horizontal: false, vertical: true)
-                        HStack(spacing: 8) {
-                            Button(
-                                linkCopied ? "已复制链接" : "复制链接",
-                                systemImage: linkCopied ? "checkmark" : "doc.on.doc"
-                            ) {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(url, forType: .string)
-                                linkCopied = true
-                                model.showToast("已复制「\(client.name)」的订阅链接")
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { linkCopied = false }
-                            }
-
-                            Button(
-                                qrCopied ? "已复制图片" : "复制二维码",
-                                systemImage: qrCopied ? "checkmark" : "qrcode"
-                            ) {
-                                if let qrImage = QRCodeView.exportImage(for: url) {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.writeObjects([qrImage])
-                                    qrCopied = true
-                                    model.showToast("已复制二维码图片，可直接粘贴发送")
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { qrCopied = false }
-                                }
-                            }
-                            .help("复制高清二维码图片到剪贴板，可直接粘贴到聊天软件")
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(14)
-                .insetSurface()
-                .onChange(of: linkFormat) {
-                    linkCopied = false
-                    qrCopied = false
-                }
-            }
-        }
-    }
-
-    private func loadLink(_ client: Client) async {
-        guard client.subId?.isEmpty == false else {
-            link = .unavailable("这个客户端没有订阅 ID，面板里为它生成一个后才会有订阅链接。")
-            return
-        }
-        do {
-            let links = try await model.subscriptionLinks(for: client)
-            guard !Task.isCancelled else { return }
-            if !links.isEmpty {
-                if !links.contains(where: { $0.format == linkFormat }) { linkFormat = links[0].format }
-                link = .ready(links)
-            } else {
-                link = .unavailable("面板没有开启订阅服务。在 3X-UI 的「面板设置 → 订阅」里启用后即可在这里取得链接。")
-            }
-        } catch {
-            guard !Task.isCancelled else { return }
-            link = .unavailable("读取订阅设置失败：\(XUIError.safeMessage(error))")
-        }
-    }
-
     // MARK: - 管理
 
     private func management(_ client: Client) -> some View {
@@ -418,16 +274,16 @@ struct ClientDetailSheet: View {
 
             actionRow(title: "配额与到期", detail: editing ? nil : limitsSummary(client)) {
                 if !editing {
-                    Button("编辑") {
-                        resetForm(client)
-                        editing = true
-                    }
+                    Button("编辑") { editing = true }
                     .disabled(working)
                 }
             }
             if editing {
-                limitsEditor(client)
-                    .padding(.bottom, 12)
+                ClientLimitsEditor(client: client, working: working, editing: $editing) { changes in
+                    askSave(client, changes: changes)
+                }
+                .id(client.id)
+                .padding(.bottom, 12)
             }
 
             CardDivider()
@@ -463,111 +319,6 @@ struct ClientDetailSheet: View {
         .padding(.vertical, 10)
     }
 
-    private func limitsEditor(_ client: Client) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
-                GridRow {
-                    Text("配额")
-                        .font(Theme.label)
-                        .foregroundStyle(Theme.secondaryText)
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 8) {
-                            TextField("配额", value: $form.quotaGB, format: .number.precision(.fractionLength(0...2)), prompt: Text(""))
-                                .textFieldStyle(.roundedBorder)
-                                .monospacedDigit()
-                                .focused($quotaFocused)
-                                .frame(width: 96)
-                                .disabled(form.unlimited)
-                                .multilineTextAlignment(.trailing)
-                            Text("GB")
-                                .font(Theme.ui(12.5))
-                                .foregroundStyle(Theme.secondaryText)
-                            Toggle("不限", isOn: $form.unlimited)
-                                .toggleStyle(.checkbox)
-                                .controlSize(.small)
-                                .font(Theme.ui(12.5))
-                                .padding(.leading, 4)
-                        }
-                        HStack(spacing: 6) {
-                            ForEach([50.0, 100.0, 200.0, 500.0], id: \.self) { gb in
-                                presetChip(
-                                    "\(Int(gb))G",
-                                    active: !form.unlimited && abs(form.quotaGB - gb) < 0.01
-                                ) {
-                                    form.unlimited = false
-                                    form.quotaGB = gb
-                                }
-                            }
-                        }
-                    }
-                }
-                GridRow {
-                    Text("到期")
-                        .font(Theme.label)
-                        .foregroundStyle(Theme.secondaryText)
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 8) {
-                            DatePicker("到期日", selection: $form.expiry, displayedComponents: .date)
-                                .labelsHidden()
-                                .datePickerStyle(.field)
-                                .disabled(form.neverExpires)
-                            Toggle("永不过期", isOn: $form.neverExpires)
-                                .toggleStyle(.checkbox)
-                                .controlSize(.small)
-                                .font(Theme.ui(12.5))
-                                .padding(.leading, 4)
-                        }
-                        HStack(spacing: 6) {
-                            presetChip("+7天", active: false) { extendExpiry(days: 7, from: client) }
-                            presetChip("+30天", active: false) { extendExpiry(days: 30, from: client) }
-                            presetChip("+90天", active: false) { extendExpiry(days: 90, from: client) }
-                            presetChip("+1年", active: false) { extendExpiry(days: 365, from: client) }
-                        }
-                    }
-                }
-            }
-            if let days = client.delayedStartDays {
-                Text("当前设置为「首次使用后 \(days) 天到期」。只改配额会保留此设置。")
-                    .font(Theme.ui(11.5))
-                    .foregroundStyle(Theme.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack(spacing: 10) {
-                Spacer()
-                Button("取消") {
-                    editing = false
-                    resetForm(client)
-                }
-                Button("保存…") { askSave(client) }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(working || changes(for: client).isEmpty || (!form.unlimited && form.quotaGB <= 0))
-            }
-        }
-        .padding(14)
-        .insetSurface()
-    }
-
-    private func presetChip(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(active)
-            .accessibilityAddTraits(active ? .isSelected : [])
-    }
-
-    private func extendExpiry(days: Int, from client: Client) {
-        let now = Date()
-        let anchor: Date
-        if let existing = client.expiryDate, existing > now {
-            anchor = existing
-        } else {
-            anchor = now
-        }
-        form.neverExpires = false
-        form.expiry = Calendar.current.date(byAdding: .day, value: days, to: anchor) ?? anchor
-    }
-
     // MARK: - Confirmation
 
     private func askToggle(_ client: Client, enable: Bool) {
@@ -594,8 +345,7 @@ struct ClientDetailSheet: View {
         )
     }
 
-    private func askSave(_ client: Client) {
-        let changes = changes(for: client)
+    private func askSave(_ client: Client, changes: ClientChanges) {
         var lines: [String] = []
         if let total = changes.totalBytes {
             lines.append("配额：\(quotaText(client.total ?? 0)) → \(quotaText(total))")
@@ -632,59 +382,11 @@ struct ClientDetailSheet: View {
                     editing = false
                     notice = "已保存到面板"
                 }
-                if let updated = model.overview.xui?.clients?.first(where: { $0.id == clientID }) {
-                    resetForm(updated)
-                }
             } catch {
                 errorMessage = XUIError.safeMessage(error)
             }
             working = false
         }
-    }
-
-    // MARK: - Form
-
-    private struct LimitsForm: Equatable {
-        var quotaGB: Double = 0
-        var unlimited = true
-        var expiry = Date()
-        var neverExpires = true
-    }
-
-    private static let gib = 1_073_741_824.0
-
-    private func resetForm(_ client: Client) {
-        var next = LimitsForm()
-        let total = client.total ?? 0
-        next.unlimited = total <= 0
-        next.quotaGB = total > 0 ? (Double(total) / Self.gib * 100).rounded() / 100 : 100
-        if let date = client.expiryDate {
-            next.expiry = date
-            next.neverExpires = false
-        } else {
-            next.expiry = Calendar.current.date(byAdding: .day, value: 30, to: Date()) ?? Date()
-            next.neverExpires = client.delayedStartDays == nil
-        }
-        form = next
-        formStart = next
-    }
-
-    private func changes(for client: Client) -> ClientChanges {
-        var changes = ClientChanges()
-        if form.unlimited != formStart.unlimited || (!form.unlimited && form.quotaGB != formStart.quotaGB) {
-            changes.totalBytes = form.unlimited ? 0 : Int((form.quotaGB * Self.gib).rounded())
-        }
-        let sameDay = Calendar.current.isDate(form.expiry, inSameDayAs: formStart.expiry)
-        if form.neverExpires != formStart.neverExpires || (!form.neverExpires && !sameDay) {
-            if form.neverExpires {
-                changes.expiryTime = 0
-            } else {
-                let start = Calendar.current.startOfDay(for: form.expiry)
-                let end = Calendar.current.date(byAdding: DateComponents(day: 1, second: -1), to: start) ?? form.expiry
-                changes.expiryTime = Int(end.timeIntervalSince1970 * 1000)
-            }
-        }
-        return changes
     }
 
     // MARK: - Text
@@ -728,92 +430,6 @@ struct ClientDetailSheet: View {
         .onKeyPress(.return) {
             closeModal()
             return .handled
-        }
-    }
-}
-
-/// QR code rendered via lightweight CPU CoreImage context so opening the modal
-/// never stalls `@MainActor` compiling Metal shaders.
-struct QRCodeView: View {
-    let text: String
-
-    private static let context = CIContext(options: [.useSoftwareRenderer: true])
-    private static let cache = NSCache<NSString, NSImage>()
-
-    var body: some View {
-        Group {
-            if let image = Self.image(for: text) {
-                Image(nsImage: image)
-                    .interpolation(.none)
-                    .resizable()
-                    .scaledToFit()
-                    .padding(8)
-                    .background(Color.white, in: RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
-                            .strokeBorder(Theme.border, lineWidth: 1)
-                    )
-                    .accessibilityLabel("订阅链接二维码")
-            } else {
-                Theme.fill
-            }
-        }
-    }
-
-    static func image(for text: String) -> NSImage? {
-        let key = text as NSString
-        if let cached = cache.object(forKey: key) {
-            return cached
-        }
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(text.utf8)
-        filter.correctionLevel = "M"
-        guard let output = filter.outputImage,
-              let cgImage = context.createCGImage(output, from: output.extent) else { return nil }
-        let image = NSImage(cgImage: cgImage, size: NSSize(width: output.extent.width, height: output.extent.height))
-        cache.setObject(image, forKey: key)
-        return image
-    }
-
-    static func exportImage(for text: String, canvasSize: CGFloat = 480) -> NSImage? {
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(text.utf8)
-        filter.correctionLevel = "M"
-        guard let raw = filter.outputImage else { return nil }
-        let inset: CGFloat = 36
-        let inner = canvasSize - inset * 2
-        let scale = min(inner / raw.extent.width, inner / raw.extent.height)
-        let scaled = raw.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
-
-        let rendered = NSImage(size: NSSize(width: canvasSize, height: canvasSize))
-        rendered.lockFocus()
-        NSColor.white.setFill()
-        NSBezierPath(rect: NSRect(x: 0, y: 0, width: canvasSize, height: canvasSize)).fill()
-        NSGraphicsContext.current?.imageInterpolation = .none
-        let drawWidth = scaled.extent.width
-        let drawHeight = scaled.extent.height
-        let originX = (canvasSize - drawWidth) / 2
-        let originY = (canvasSize - drawHeight) / 2
-        NSImage(cgImage: cgImage, size: NSSize(width: drawWidth, height: drawHeight))
-            .draw(in: NSRect(x: originX, y: originY, width: drawWidth, height: drawHeight))
-        rendered.unlockFocus()
-        return rendered
-    }
-}
-
-private extension SubscriptionLink.Format {
-    var title: String {
-        switch self {
-        case .standard: "通用"
-        case .clash: "Clash"
-        }
-    }
-
-    var hint: String {
-        switch self {
-        case .standard: "小火箭、v2rayN 等客户端直接导入"
-        case .clash: "Clash Verge、Mihomo 等客户端直接导入"
         }
     }
 }

@@ -5,6 +5,16 @@ struct ServiceStatusButton: View {
     @Environment(AppModel.self) private var model
     var onSelectTab: (ContentView.Tab) -> Void
     @State private var detailPinned = false
+    @State private var hoveredService: String?
+
+    private var statusValue: String {
+        if model.error != nil { return "连接异常" }
+        if model.loading { return "正在刷新" }
+        if model.isStale { return "数据可能已过期" }
+        if !model.settings.bwhReady && !model.settings.xuiReady { return "未连接" }
+        if model.overview.fetchedAt == nil { return "等待同步" }
+        return "连接正常"
+    }
 
     private var symbol: String {
         if model.error != nil { return "exclamationmark.triangle" }
@@ -17,6 +27,7 @@ struct ServiceStatusButton: View {
             Label("连接状态", systemImage: symbol)
         }
         .help("查看连接状态")
+        .accessibilityValue(statusValue)
         .popover(isPresented: $detailPinned) {
             detailCard
         }
@@ -121,7 +132,14 @@ struct ServiceStatusButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .focusEffectDisabled()
+        .background(hoveredService == name ? Theme.rowHover : Color.clear, in: .rect(cornerRadius: 6))
+        .onHover { hovering in
+            if hovering {
+                hoveredService = name
+            } else if hoveredService == name {
+                hoveredService = nil
+            }
+        }
     }
 
     private var bwhDetailText: String {

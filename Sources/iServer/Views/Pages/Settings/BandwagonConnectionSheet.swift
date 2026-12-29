@@ -128,54 +128,34 @@ struct BandwagonConnectionSheet: View {
     // MARK: - Connected Overview
 
     private var connectedManagementSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 10) {
-                Circle()
-                    .fill(model.overview.bwh?.error == nil ? Theme.success : Theme.danger)
-                    .frame(width: 8, height: 8)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(SettingsMasking.bandwagonSummary(settings: model.settings, bwh: model.overview.bwh))
-                        .font(Theme.ui(14, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Text(model.overview.bwh?.error ?? "已配置 Bandwagon 连接")
-                        .font(Theme.ui(12))
-                        .foregroundStyle(model.overview.bwh?.error == nil ? Theme.secondaryText : Theme.pillDangerText)
-                        .lineLimit(2)
-                }
-                Spacer(minLength: 8)
+        ConnectionManagementSection(
+            summary: SettingsMasking.bandwagonSummary(settings: model.settings, bwh: model.overview.bwh),
+            configuredText: "已配置 Bandwagon 连接",
+            error: model.overview.bwh?.error,
+            feedback: feedback,
+            onCopyDiagnostic: copySanitizedDiagnostic
+        ) {
+            Button("切换账号") {
+                feedback = .idle
+                manualExpanded = false
+                switchingAccount = true
             }
-            .padding(14)
-            .background(Theme.sheetFieldFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Theme.border, lineWidth: 1)
-            )
+            .buttonStyle(.borderless)
+            .disabled(working)
 
-            if feedback != .idle {
-                SheetInlineFeedbackView(
-                    feedback: feedback,
-                    onCopyDiagnostic: copySanitizedDiagnostic
-                )
-                .transition(.opacity)
+            Button("断开", role: .destructive) {
+                operation = Task { await disconnectService() }
             }
+            .buttonStyle(.borderless)
+            .disabled(working)
 
-            HStack(spacing: 12) {
-                Button("切换账号") {
-                    feedback = .idle
-                    manualExpanded = false
-                    switchingAccount = true
-                }
-                .buttonStyle(.borderless)
-                .disabled(working)
+            Spacer()
 
-                Button("断开", role: .destructive) {
-                    operation = Task { await disconnectService() }
-                }
-                .buttonStyle(.borderless)
-                .disabled(working)
-
-                Spacer()
-
+            if operation != nil && !saving {
+                Button("取消测试", action: cancelAttempt)
+                    .buttonStyle(.bordered)
+                    .keyboardShortcut(.cancelAction)
+            } else {
                 Button("重连测试") {
                     beginVerification(
                         veid: model.settings.bwhVeid,
@@ -186,12 +166,12 @@ struct BandwagonConnectionSheet: View {
                 }
                 .buttonStyle(.bordered)
                 .disabled(working)
-
-                Button("完成", action: closeSheet)
-                    .buttonStyle(.glassProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(working)
             }
+
+            Button("完成", action: closeSheet)
+                .buttonStyle(.glassProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(working)
         }
     }
 
@@ -396,16 +376,13 @@ struct BandwagonConnectionSheet: View {
         candidate.bwhVeid = veid
         candidate.bwhApiKey = apiKey
         candidate.bwhApiBase = apiBase
-        candidate.xuiApiToken = ""
-        candidate.xuiTwoFactor = ""
 
         operation = Task {
             let started = ContinuousClock.now
             do {
                 if verify { try await BWHClient.verifyConnection(candidate) }
                 try Task.checkCancellation()
-                let elapsed = ContinuousClock.now - started
-                let ms = max(1, Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000))
+                let verified = SheetVerificationFeedback.passed(since: started)
                 if closeOnPass {
                     saving = true
                     let didSave = await model.saveSettings(candidate)
@@ -422,7 +399,7 @@ struct BandwagonConnectionSheet: View {
                         dismiss()
                     }
                 } else {
-                    feedback = .passed(milliseconds: ms)
+                    feedback = verified
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -448,8 +425,6 @@ struct BandwagonConnectionSheet: View {
         var cleared = model.settings
         cleared.bwhVeid = ""
         cleared.bwhApiKey = ""
-        cleared.xuiApiToken = ""
-        cleared.xuiTwoFactor = ""
         let didSave = await model.saveSettings(cleared)
         saving = false
         operation = nil

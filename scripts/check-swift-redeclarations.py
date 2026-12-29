@@ -25,6 +25,7 @@ import re
 import sys
 from pathlib import Path
 
+STRING_START = re.compile(r'(#*)("{3}|")')
 DECL_RE = re.compile(r"\b(?:let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|:)")
 CASE_RE = re.compile(r"^\s*(?:case\b|default\s*:)")
 # A condition starts on a line like `if ...`, `guard ...`, `while ...`
@@ -50,31 +51,34 @@ def strip_code(text: str) -> str:
             out.append(" " * (j - i))
             i = j
         elif two == "/*":
-            j = text.find("*/", i + 2)
-            j = n if j == -1 else j + 2
-            seg = text[i:j]
-            out.append("".join("\n" if ch == "\n" else " " for ch in seg))
-            i = j
-        elif two == '"""':
-            j = text.find('"""', i + 3)
-            j = n if j == -1 else j + 3
-            seg = text[i:j]
-            out.append("".join("\n" if ch == "\n" else " " for ch in seg))
-            i = j
-        elif c == '"':
-            j = i + 1
-            while j < n:
-                if text[j] == "\\":
+            j, depth = i + 2, 1
+            while j < n and depth:
+                if text.startswith("/*", j):
+                    depth += 1
                     j += 2
-                    continue
-                if text[j] == '"':
+                elif text.startswith("*/", j):
+                    depth -= 1
+                    j += 2
+                else:
                     j += 1
+            out.append(re.sub(r"[^\n]", " ", text[i:j]))
+            i = j
+        elif c in ('#', '"') and (opening := STRING_START.match(text, i)):
+            hashes, quotes = opening.groups()
+            end = quotes + hashes
+            escape = "\\" + hashes
+            j = opening.end()
+            while j < n:
+                if text.startswith(end, j):
+                    j += len(end)
                     break
-                if text[j] == "\n":
+                if text.startswith(escape, j):
+                    j += len(escape) + 1
+                elif len(quotes) == 1 and text[j] == "\n":
                     break
-                j += 1
-            seg = text[i:j]
-            out.append("".join("\n" if ch == "\n" else " " for ch in seg))
+                else:
+                    j += 1
+            out.append(re.sub(r"[^\n]", " ", text[i:j]))
             i = j
         else:
             out.append(c)

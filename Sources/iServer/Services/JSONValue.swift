@@ -2,24 +2,34 @@ import Foundation
 
 enum JSONValue {
     static func int(_ value: Any?) -> Int {
+        parsedInt(value) ?? 0
+    }
+
+    /// Keep a missing or invalid counter distinct from a genuine zero.
+    static func parsedInt(_ value: Any?) -> Int? {
         switch value {
         case let n as Int: return n
-        case let n as Int64: return Int(n)
-        case let n as Double: return Int(n)
-        case let n as NSNumber: return n.intValue
-        case let s as String: return Int(s) ?? Int(Double(s) ?? 0)
-        default: return 0
+        case let n as NSNumber:
+            return Int(n.stringValue) ?? truncatedInt(n.doubleValue)
+        case let s as String:
+            return Int(s) ?? Double(s).flatMap(truncatedInt)
+        default: return nil
         }
     }
 
+    private static func truncatedInt(_ value: Double) -> Int? {
+        guard value.isFinite else { return nil }
+        return Int(exactly: value.rounded(.towardZero))
+    }
+
     static func double(_ value: Any?) -> Double {
+        let number: Double
         switch value {
-        case let n as Double: return n
-        case let n as Int: return Double(n)
-        case let n as NSNumber: return n.doubleValue
-        case let s as String: return Double(s) ?? 0
+        case let n as NSNumber: number = n.doubleValue
+        case let s as String: number = Double(s) ?? 0
         default: return 0
         }
+        return number.isFinite ? number : 0
     }
 
     static func string(_ value: Any?) -> String {

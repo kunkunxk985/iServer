@@ -17,6 +17,8 @@ final class AppModel {
     /// Whether this cycle's quota is projected to hold. Computed once per refresh
     /// rather than per render, because it walks the whole history.
     var forecast: TrafficForecast?
+    private(set) var recentDays: [DailyBucket] = []
+    var todayTotalBytes: Int? { TrafficChartData.todayTotal(from: recentDays) }
     var xuiLoading = false
     var bwhLoading = false
     var xuiNeedsSettings = false
@@ -41,6 +43,7 @@ final class AppModel {
     var quickSwitcherFocused = false
     var focusClientSearchCount = 0
     var subscriptionCopyCount = 0
+    var inspectedLinkFormat: SubscriptionLink.Format = .standard
     var toastMessage: String?
     var clientListFilter = "全部"
     var clientListQuery = ""
@@ -57,6 +60,9 @@ final class AppModel {
     private var toastTask: Task<Void, Never>?
     private var pendingLoads = 0
     private var started = false
+    private var savingSettings = false
+    private var changingConnections = false
+    var isAutoRefreshing: Bool { autoRefreshTask != nil }
     private var autoRefreshTask: Task<Void, Never>?
     private var transientRecoveryTask: Task<Void, Never>?
     private var networkSettleTask: Task<Void, Never>?
@@ -97,14 +103,22 @@ final class AppModel {
 
     /// Re-attempts reading `settings.json` + Keychain helper after the user approves a macOS Keychain prompt.
     func retryCredentialRestore() async {
+        guard !savingSettings else { return }
+        let previous = settings
         let loaded = await Task.detached(priority: .userInitiated) { SettingsStore.load() }.value
+        guard !savingSettings, settings == previous else { return }
+        stopAutoRefresh()
         settings = loaded.settings
         credentialAccessWarning = loaded.credentialAccessWarning
+        defer { startAutoRefresh() }
         if loaded.credentialAccessWarning == nil {
             ConnectionDiagnostics.clear(for: "Keychain")
-            showToast("已重新加载钥匙串凭据")
-            await load()
-            startAutoRefresh()
+            if settings.bwhReady || settings.xuiReady {
+                showToast("已重新加载连接凭据")
+                await load()
+            } else {
+                showToast("没有找到可用凭据，请重新连接")
+            }
         } else {
             showToast("仍无法读取钥匙串，请检查系统授权")
         }
@@ -246,35 +260,34 @@ final class AppModel {
 
     // MARK: - Polling & Refresh
 
+    nonisolated static func pollDelay(seconds: Int, failures: Int) -> Double {
+        let interval = Double(max(0, seconds))
+        let backoff = interval * pow(1.5, Double(min(max(0, failures), 4)))
+        return min(backoff, max(interval, 300))
+    }
+
     func startAutoRefresh() {
-        guard settingsRestored, autoRefreshTask == nil else { return }
+        let seconds = settings.refreshSeconds
+        guard settingsRestored, autoRefreshTask == nil, seconds > 0,
+              settings.bwhReady || settings.xuiReady else { return }
         autoRefreshTask = Task { [weak self] in
-            var consecutiveFailures = 0
+            // A cancelled task may have been replaced by a new timer.
+            defer { if !Task.isCancelled { self?.autoRefreshTask = nil } }
+            var failures = 0
             while !Task.isCancelled {
-                guard let self else { return }
-                guard self.settings.bwhReady || self.settings.xuiReady else { return }
-                let seconds = self.settings.refreshSeconds
-                guard seconds > 0 else { return }
-                let delay: Double
-                if consecutiveFailures > 0 {
-                    let backoff = Double(seconds) * pow(1.5, Double(min(consecutiveFailures, 4)))
-                    delay = min(max(Double(seconds), backoff), 300)
-                } else {
-                    delay = Double(seconds)
-                }
+                let delay = Self.pollDelay(seconds: seconds, failures: failures)
                 do {
-                    try await Task.sleep(for: .seconds(delay))
+                    // Even a hand-edited interval must fit a nanosecond deadline.
+                    let sleepSeconds = min(delay, Double(Int64.max / 1_000_000_000))
+                    try await Task.sleep(for: .seconds(sleepSeconds))
                 } catch {
                     return
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, let self,
+                      self.settings.bwhReady || self.settings.xuiReady else { return }
                 if self.loading { continue }
                 await self.load()
-                if self.error != nil {
-                    consecutiveFailures += 1
-                } else {
-                    consecutiveFailures = 0
-                }
+                failures = self.error == nil ? 0 : min(4, failures + 1)
             }
         }
     }
@@ -305,6 +318,7 @@ final class AppModel {
     }
 
     private func runSingleRefreshPass() async {
+        guard !changingConnections else { return }
         pendingLoads += 1
         if let current = refreshTask {
             await current.value
@@ -314,7 +328,7 @@ final class AppModel {
 
     private func drainPendingLoads() async {
         guard refreshTask == nil else { return }
-        while pendingLoads > 0 {
+        while pendingLoads > 0 && !changingConnections {
             pendingLoads = 0
             let snapshot = settings
             xuiLoading = snapshot.xuiReady
@@ -379,16 +393,22 @@ final class AppModel {
     }
 
     @discardableResult
-    func copyClientSubscription(_ client: Client, format: SubscriptionLink.Format = .standard) async -> Bool {
+    func copyClientSubscription(
+        _ client: Client, format: SubscriptionLink.Format = .standard, to pasteboard: NSPasteboard = .general
+    ) async -> Bool {
         do {
             let links = try await subscriptionLinks(for: client)
             guard let matched = links.first(where: { $0.format == format }) ?? links.first else {
                 showToast("该客户端暂无可用订阅链接")
                 return false
             }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(matched.url, forType: .string)
-            if inspectedClientID == client.id {
+            try Task.checkCancellation()
+            pasteboard.clearContents()
+            guard pasteboard.setString(matched.url, forType: .string) else {
+                showToast("未能写入剪贴板")
+                return false
+            }
+            if inspectedClientID == client.id, inspectedLinkFormat == matched.format {
                 subscriptionCopyCount += 1
             }
             let formatLabel = matched.format == .clash ? "Clash " : ""
@@ -401,19 +421,25 @@ final class AppModel {
     }
 
     @discardableResult
-    func copyInspectedSubscriptionLink() async -> Bool {
+    func copyInspectedSubscriptionLink(to pasteboard: NSPasteboard = .general) async -> Bool {
         guard !suppressesSubscriptionCopy else { return false }
         guard let id = inspectedClientID,
               let client = overview.xui?.clients?.first(where: { $0.id == id }) else { return false }
-        return await copyClientSubscription(client, format: .standard)
+        return await copyClientSubscription(client, format: inspectedLinkFormat, to: pasteboard)
     }
 
     private func refresh(_ snapshot: AppSettings) async {
         if !snapshot.xuiReady { overview.xui = nil }
-        if !snapshot.bwhReady { overview.bwh = nil; overview.bwhHistory = nil; forecast = nil }
+        if !snapshot.bwhReady {
+            overview.bwh = nil
+            overview.bwhHistory = nil
+            recentDays = []
+            forecast = nil
+        }
         async let xuiTransient: Bool = refreshXUI(snapshot)
         async let bwhTransient: Bool = refreshBWH(snapshot)
         let (xTransient, bTransient) = await (xuiTransient, bwhTransient)
+        guard !Task.isCancelled else { return }
         if !settings.xuiTwoFactor.isEmpty {
             settings.xuiTwoFactor = ""
         }
@@ -422,9 +448,9 @@ final class AppModel {
         if (snapshot.bwhReady || snapshot.xuiReady), bwhFresh, xuiFresh {
             overview.fetchedAt = Date().timeIntervalSince1970
             let toCache = overview
-            Task.detached(priority: .utility) {
-                _ = OverviewCacheStore.save(toCache)
-            }
+            _ = await Task.detached(priority: .utility) {
+                OverviewCacheStore.save(toCache)
+            }.value
         }
         evaluateTransientRecoveryAfterRefresh(hadTransientFailure: xTransient || bTransient)
     }
@@ -459,17 +485,17 @@ final class AppModel {
 
     private func recomputeForecastFromOverview() async {
         guard let bwh = overview.bwh, let history = overview.bwhHistory else {
+            recentDays = []
             forecast = nil
             return
         }
-        forecast = await Task.detached(priority: .utility) {
-            TrafficForecast.make(
-                points: history,
-                usedBytes: bwh.usedBytes,
-                quotaBytes: bwh.quotaBytes,
-                resetAt: bwh.resetAt
-            )
+        let days = await Task.detached(priority: .utility) {
+            TrafficChartData.recentDays(from: history)
         }.value
+        guard !Task.isCancelled else { return }
+        recentDays = days
+        forecast = TrafficForecast.make(days: days, usedBytes: bwh.usedBytes,
+                                        quotaBytes: bwh.quotaBytes, resetAt: bwh.resetAt)
     }
 
     private func refreshBWH(_ snapshot: AppSettings) async -> Bool {
@@ -479,16 +505,8 @@ final class AppModel {
         do {
             let (bwh, history) = try await BWHClient.fetch(snapshot)
             overview.bwh = bwh
-            overview.bwhHistory = history
-            let forecast = await Task.detached(priority: .utility) {
-                TrafficForecast.make(
-                    points: history,
-                    usedBytes: bwh.usedBytes,
-                    quotaBytes: bwh.quotaBytes,
-                    resetAt: bwh.resetAt
-                )
-            }.value
-            self.forecast = forecast
+            if let history { overview.bwhHistory = history }
+            await recomputeForecastFromOverview()
             return false
         } catch {
             if overview.bwh == nil { overview.bwh = BWHOverview(configured: true) }
@@ -537,7 +555,10 @@ final class AppModel {
     func subscriptionLinks(for client: Client) async throws -> [SubscriptionLink] {
         guard let subId = client.subId, !subId.isEmpty else { return [] }
         if subscriptionBases == nil {
-            subscriptionBases = try await XUIClient.subscriptionBases(settings)
+            let snapshot = settings
+            let bases = try await XUIClient.subscriptionBases(snapshot)
+            guard snapshot.samePanel(as: settings) else { throw CancellationError() }
+            subscriptionBases = bases
         }
         guard let bases = subscriptionBases else { return [] }
         return [
@@ -547,22 +568,62 @@ final class AppModel {
     }
 
     func saveSettings(_ newValue: AppSettings) async -> Bool {
-        if let refreshTask { await refreshTask.value }
-        let previous = settings
-        settings = newValue
-        let persistence = Task.detached(priority: .userInitiated) { SettingsStore.save(newValue) }
-        guard await persistence.value else {
-            settings = previous
-            return false
+        guard !savingSettings, !Task.isCancelled else { return false }
+        savingSettings = true
+        defer { savingSettings = false }
+        let bandwagonChanged = !settings.sameBandwagon(as: newValue)
+        let panelChanged = !settings.samePanel(as: newValue)
+        if !bandwagonChanged && !panelChanged {
+            let intervalChanged = settings.refreshSeconds != newValue.refreshSeconds
+            let saved = await Task.detached(priority: .userInitiated) {
+                SettingsStore.savePreferences(newValue)
+            }.value
+            guard saved else { return false }
+            settings.refreshSeconds = newValue.refreshSeconds
+            settings.autoUpdate = newValue.autoUpdate
+            if intervalChanged {
+                stopAutoRefresh()
+                if started { startAutoRefresh() }
+            }
+            return true
         }
+
+        let persistence = Task.detached(priority: .userInitiated) { SettingsStore.save(newValue) }
+        guard await persistence.value else { return false }
+        changingConnections = true
+        stopAutoRefresh()
+        pendingLoads = 0
+        if let refreshTask {
+            refreshTask.cancel()
+            await refreshTask.value
+        }
+        settings = newValue
         credentialAccessWarning = nil
-        overview = OverviewResponse()
-        subscriptionBases = nil
+        if bandwagonChanged {
+            overview.bwh = nil
+            overview.bwhHistory = nil
+            recentDays = []
+            forecast = nil
+            bwhNeedsSettings = false
+        }
+        if panelChanged {
+            await XUIClient.forgetSession()
+            overview.xui = nil
+            subscriptionBases = nil
+            inspectedClientID = nil
+            xuiNeedsSettings = false
+        }
+        overview.fetchedAt = nil
+        // Do not resurrect another account's data if the first new request fails.
+        let snapshot = overview
+        _ = await Task.detached(priority: .utility) { OverviewCacheStore.save(snapshot) }.value
+        changingConnections = false
         // When setup finishes, entering the shell starts the first refresh.
         guard started else { return true }
-        stopAutoRefresh()
-        await load()
+        // The connection was already verified by the sheet. Let the window
+        // update as each service responds, without holding the editor open.
         startAutoRefresh()
+        Task { await load() }
         return true
     }
 

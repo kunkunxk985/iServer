@@ -2,7 +2,7 @@
 
 在 Mac 上查看 Bandwagon VPS 的流量余量、下次重置日期和服务器状态，管理 3X-UI 客户端。iServer 使用 SwiftUI、AppKit 和 Swift Charts，窗口、侧边栏、工具栏和表格都使用 macOS 原生控件。
 
-**[下载 iServer 0.1.3](https://github.com/kunkunxk985/iServer/releases/download/v0.1.3/iServer-0.1.3-macOS.dmg)** · [版本说明与校验文件](https://github.com/kunkunxk985/iServer/releases/latest) · macOS 26 或更高版本 · Apple 芯片
+**[下载 iServer 0.1.4](https://github.com/kunkunxk985/iServer/releases/download/v0.1.4/iServer-0.1.4-macOS.dmg)** · [版本说明与校验文件](https://github.com/kunkunxk985/iServer/releases/latest) · macOS 26 或更高版本 · Apple 芯片
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="Docs/Images/overview-dark.png">
@@ -26,7 +26,7 @@
 如需核对安装包，请将 DMG 和同名的 `.sha256` 文件下载到同一目录，在该目录中执行以下命令。
 
 ```bash
-shasum -a 256 -c iServer-0.1.3-macOS.dmg.sha256
+shasum -a 256 -c iServer-0.1.4-macOS.dmg.sha256
 ```
 
 ## 连接 Bandwagon
@@ -55,13 +55,13 @@ Bandwagon 账号密码和验证码仅用于当前登录，不写入设置。登�
 
 配置目录保留为 `~/Library/Application Support/Bandwagon/`，方便从旧应用迁移。
 
-- `settings.json` 会以明文保存连接信息，包括 API Key 和面板密码。应用将目录权限设为 `0700`，文件权限设为 `0600`。请勿公开此文件。
+- `settings.json` 会以明文保存连接信息，包括 API Key 和面板密码。应用将目录权限设为 `0700`，文件权限设为 `0600`。请勿公开此文件。偏好备份仅保留刷新、更新、外观和连接提示，加载时会清除旧备份里的账号、密码和密钥。
 - `cache.json` 保存上次成功获取的数据快照。
 - `BandwagonCredentialBridge` 是可选的钥匙串同步辅助程序。现有签名版本要求 macOS 27 或更高版本，主应用仍可通过 `settings.json` 加载配置。
 
 ## 本地构建
 
-使用支持 macOS 26 的 SDK 和 Swift 6.2 或更高版本。项目没有第三方 Swift 包依赖。
+使用支持 macOS 26 的 SDK 和 Swift 6.2 或更高版本。项目没有第三方 Swift 包依赖。完整 Xcode 使用 SwiftPM 和原生 SwiftUI 宏。仅有命令行工具且缺少宏时，测试和打包会在临时源码副本上使用兼容写法。
 
 ```bash
 ./scripts/test.sh
@@ -71,6 +71,6 @@ open .build/Release/iServer.app
 
 打包命令在 `.build/Release/` 下生成应用、DMG 和校验文件，不会改动「应用程序」中的版本。`./scripts/test-window.sh` 可在已登录的 Mac 桌面上用示例数据检查真实窗口和快捷键。
 
-版本号和构建号由 [Info.plist](packaging/Info.plist) 定义。发布前更新这两个字段，在 `Docs/ReleaseNotes/` 添加同版本号的 Markdown 文件。推送对应的 `vX.Y.Z` 标签后，GitHub Actions 会核对版本并打包发布。
+版本号和构建号由 [Info.plist](packaging/Info.plist) 定义。发布前更新这两个字段，在 `Docs/ReleaseNotes/` 添加同版本号的 Markdown 文件。推送对应的 `vX.Y.Z` 标签后，GitHub Actions 会先运行回归测试，再核对版本并打包发布。手动运行 Release 工作流时也需要指定已有版本标签。
 
 [项目结构](Docs/STRUCTURE.md) · [界面设计](Docs/DESIGN.md) · [工程约定](Docs/DECISIONS.md) · [连接排查](Docs/TROUBLESHOOTING.md)

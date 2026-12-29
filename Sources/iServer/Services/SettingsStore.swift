@@ -40,6 +40,16 @@ struct AppSettings: Equatable, Sendable {
     /// 0 means "only refresh when I ask". Anything above re-reads the panel on a timer.
     static let refreshChoices = [0, 60, 300, 900, 1800]
 
+    func sameBandwagon(as other: Self) -> Bool {
+        bwhVeid == other.bwhVeid && bwhApiBase == other.bwhApiBase && bwhApiKey == other.bwhApiKey
+    }
+
+    func samePanel(as other: Self) -> Bool {
+        xuiBaseUrl == other.xuiBaseUrl && xuiUsername == other.xuiUsername &&
+            xuiPassword == other.xuiPassword && xuiApiToken == other.xuiApiToken &&
+            xuiTwoFactor == other.xuiTwoFactor
+    }
+
     var bwhReady: Bool { !bwhVeid.isEmpty && !bwhApiKey.isEmpty }
     var xuiReady: Bool { !xuiBaseUrl.isEmpty && !xuiUsername.isEmpty && !xuiPassword.isEmpty }
 }
@@ -53,14 +63,7 @@ enum SettingsStore {
     static let applicationSupportBandwagon = "Bandwagon"
     static let settingsFileName = "settings.json"
     static let overviewCacheFileName = "cache.json"
-    private static let secretKeys = [
-        "BWH_API_KEY",
-        "XUI_API_TOKEN",
-        "XUI_USERNAME",
-        "XUI_PASSWORD",
-        "XUI_TWO_FACTOR",
-        "XUI_VERIFY_SSL",
-    ]
+    private static let transientKeys = ["XUI_TWO_FACTOR", "XUI_VERIFY_SSL"]
 
     /// Keys the old web build wrote and nothing reads any more. Merging writes
     /// keep every existing key, so without this they would ride along forever.
@@ -98,13 +101,7 @@ enum SettingsStore {
 
     static func load() -> SettingsLoadResult {
         var settings = AppSettings()
-        var object = loadObject()
-        // Drop retired keys once, touching nothing else in the file.
-        if retiredKeys.contains(where: { object[$0] != nil }) {
-            for key in retiredKeys { object.removeValue(forKey: key) }
-            _ = writeObject(object)
-        }
-
+        let object = loadObject()
         settings.bwhVeid = JSONValue.string(object["BWH_VEID"])
         let bwhBase = JSONValue.string(object["BWH_API_BASE"])
         if !bwhBase.isEmpty { settings.bwhApiBase = bwhBase }
@@ -114,13 +111,6 @@ enum SettingsStore {
         settings.xuiApiToken = JSONValue.string(object["XUI_API_TOKEN"])
         settings.xuiUsername = JSONValue.string(object["XUI_USERNAME"])
         settings.xuiPassword = JSONValue.string(object["XUI_PASSWORD"])
-
-        var strippedEphemeralSecrets = false
-        for key in secretKeys where key == "XUI_TWO_FACTOR" || key == "XUI_VERIFY_SSL" {
-            if object.removeValue(forKey: key) != nil {
-                strippedEphemeralSecrets = true
-            }
-        }
 
         // A stored 0 means "polling off", so presence of the key is what matters —
         // reading it as a plain Int would silently restore the default interval.
@@ -133,20 +123,20 @@ enum SettingsStore {
         }
 
         var credentialAccessWarning: String?
-        let credentialLoad = KeychainCredentialStore.load()
-        if jsonSecretsEmpty(settings), let credentials = credentialLoad.credentials {
-            credentials.apply(to: &settings)
-            _ = writeObject(persistenceObject(for: settings, merging: object))
-        } else if jsonSecretsEmpty(settings),
-                  let warning = credentialLoad.warning,
-                  settingsLookPreviouslyConfigured(settings, object: object) {
-            credentialAccessWarning = warning
-        }
-
-        if strippedEphemeralSecrets, !jsonSecretsEmpty(settings) {
-            _ = writeObject(persistenceObject(for: settings, merging: object))
-        } else if strippedEphemeralSecrets {
-            _ = writeObject(object)
+        if jsonSecretsEmpty(settings) {
+            let credentialLoad = KeychainCredentialStore.load()
+            if let credentials = credentialLoad.credentials {
+                credentials.apply(to: &settings)
+                // Migration may have waited for a system prompt. Never overwrite
+                // a connection the user saved in the meantime.
+                syncing {
+                    guard let latest = try? readObject(),
+                          (latest as NSDictionary).isEqual(to: object) else { return }
+                    _ = writeObject(persistenceObject(for: settings, merging: latest))
+                }
+            } else if settingsLookPreviouslyConfigured(settings, object: object) {
+                credentialAccessWarning = credentialLoad.warning
+            }
         }
 
         return SettingsLoadResult(settings: settings, credentialAccessWarning: credentialAccessWarning)
@@ -168,12 +158,9 @@ enum SettingsStore {
 
     @discardableResult
     static func save(_ settings: AppSettings) -> Bool {
-        if ProcessInfo.processInfo.environment["ISERVER_STATE_REGRESSION"] == "1",
-           settings.bwhVeid == "fixture-not-persisted" {
-            return false
-        }
         let wrote = syncing {
-            guard writeObject(persistenceObject(for: settings, merging: loadObject())) else { return false }
+            guard let current = try? readObject() else { return false }
+            guard writeObject(persistenceObject(for: settings, merging: current)) else { return false }
             return true
         }
         guard wrote else { return false }
@@ -184,7 +171,10 @@ enum SettingsStore {
     @discardableResult
     static func savePreferences(_ settings: AppSettings) -> Bool {
         syncing {
-            writeObject(persistenceObject(for: settings, merging: loadObject()))
+            guard var object = try? readObject() else { return false }
+            object["REFRESH_SECONDS"] = settings.refreshSeconds
+            object["AUTO_UPDATE"] = settings.autoUpdate
+            return writeObject(object)
         }
     }
 
@@ -193,15 +183,14 @@ enum SettingsStore {
     @discardableResult
     static func saveAppearance(_ mode: AppearanceMode) -> Bool {
         syncing {
-            var object = loadObject()
+            guard var object = try? readObject() else { return false }
             object["APPEARANCE"] = mode.rawValue
             return writeObject(object)
         }
     }
 
-    /// Serializes read-modify-write of settings.json. Recursive because
-    /// `saveAppearance` calls `loadObject` / `writeObject`, which take it too.
-    private static let fileLock = NSRecursiveLock()
+    /// Serializes read-modify-write of settings.json.
+    private static let fileLock = NSLock()
 
     private static func syncing<T>(_ body: () -> T) -> T {
         fileLock.lock()
@@ -210,21 +199,58 @@ enum SettingsStore {
     }
 
     private static func loadObject() -> [String: Any] {
-        syncing { loadObjectUnsynchronized() }
+        syncing { (try? readObject()) ?? [:] }
     }
 
-    private static func loadObjectUnsynchronized() -> [String: Any] {
-        if let data = try? Data(contentsOf: fileURL),
-           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           !object.isEmpty {
-            UserDefaults.standard.set(object, forKey: backupDefaultsKey)
-            return object
+    // Build the backup from known scalar preferences and connection hints.
+    // Unknown keys belong only in settings.json, even in a legacy backup.
+    private static func backup(from object: [String: Any]) -> [String: Any] {
+        var values: [String: Any] = [:]
+        for key in ["REFRESH_SECONDS", "AUTO_UPDATE"] {
+            if let value = object[key] as? NSNumber { values[key] = value }
         }
-        if let backup = UserDefaults.standard.dictionary(forKey: backupDefaultsKey), !backup.isEmpty {
-            _ = writeObject(backup)
-            return backup
+        if let value = object["APPEARANCE"] as? String {
+            values["APPEARANCE"] = AppearanceMode.stored(value).rawValue
         }
-        return [:]
+        if let value = object["BWH_VEID"] as? String { values["BWH_VEID"] = value }
+        for key in ["BWH_API_BASE", "XUI_BASE_URL"] {
+            if let address = object[key] as? String,
+               let url = try? SecureURLPolicy.baseURL(from: address) {
+                values[key] = url.absoluteString
+            }
+        }
+        return values
+    }
+
+    private static func updateBackup(_ values: [String: Any]) {
+        let defaults = UserDefaults.standard
+        if values.isEmpty {
+            defaults.removeObject(forKey: backupDefaultsKey)
+        } else if !(defaults.dictionary(forKey: backupDefaultsKey) as NSDictionary? ?? [:]).isEqual(to: values) {
+            defaults.set(values, forKey: backupDefaultsKey)
+        }
+    }
+
+    /// Called with fileLock held. Scrub old preferences before considering
+    /// fallback, even when the file cannot be read or no longer exists.
+    private static func readObject() throws -> [String: Any] {
+        let defaults = UserDefaults.standard
+        let fallback = backup(from: defaults.dictionary(forKey: backupDefaultsKey) ?? [:])
+        updateBackup(fallback)
+        guard let data = try PrivateFile.read(fileURL) else {
+            if !fallback.isEmpty { _ = writeObject(fallback) }
+            return fallback
+        }
+        guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let obsolete = retiredKeys + transientKeys
+        if obsolete.contains(where: { object[$0] != nil }) {
+            for key in obsolete { object.removeValue(forKey: key) }
+            _ = writeObject(object)
+        }
+        updateBackup(backup(from: object))
+        return object
     }
 
     private static func persistenceObject(
@@ -242,39 +268,14 @@ enum SettingsStore {
         object["REFRESH_SECONDS"] = settings.refreshSeconds
         object["APPEARANCE"] = settings.appearance.rawValue
         object["AUTO_UPDATE"] = settings.autoUpdate
-        if !settings.xuiTwoFactor.isEmpty {
-            object["XUI_TWO_FACTOR"] = settings.xuiTwoFactor
-        } else {
-            object.removeValue(forKey: "XUI_TWO_FACTOR")
-        }
-        for key in retiredKeys + ["XUI_VERIFY_SSL"] {
-            object.removeValue(forKey: key)
-        }
         return object
     }
 
     private static func writeObject(_ object: [String: Any]) -> Bool {
-        syncing { writeObjectUnsynchronized(object) }
-    }
-
-    private static func writeObjectUnsynchronized(_ object: [String: Any]) -> Bool {
-        UserDefaults.standard.set(object, forKey: backupDefaultsKey)
-        let directory = fileURL.deletingLastPathComponent()
         do {
-            try FileManager.default.createDirectory(
-                at: directory,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
-            let data = try JSONSerialization.data(
-                withJSONObject: object,
-                options: [.prettyPrinted, .sortedKeys]
-            )
-            try data.write(to: fileURL, options: .atomic)
-            try FileManager.default.setAttributes(
-                [.posixPermissions: 0o600],
-                ofItemAtPath: fileURL.path
-            )
+            let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+            try PrivateFile.write(data, to: fileURL)
+            updateBackup(backup(from: object))
             return true
         } catch {
             return false

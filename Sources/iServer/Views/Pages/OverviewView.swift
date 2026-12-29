@@ -97,7 +97,7 @@ struct OverviewView: View {
                     PanelHeader(title: "套餐用量")
                 }
                 if let error = bwh?.error {
-                    BandwagonFailureBanner(error: error, selectedTab: $selectedTab)
+                    ServiceFailureBanner(service: "Bandwagon", needsSettings: model.bwhNeedsSettings, error: error, selectedTab: $selectedTab)
                 }
                 QuotaSummary()
             }
@@ -174,7 +174,7 @@ struct OverviewView: View {
 
     @ViewBuilder
     private func activitySection(_ layout: DashboardLayout) -> some View {
-        let history = model.overview.bwhHistory ?? []
+        let history = model.recentDays
         let clients = Array((model.overview.xui?.clients ?? []).prefix(layout.rankLimit))
         if !history.isEmpty && !clients.isEmpty {
             HStack(alignment: .top, spacing: layout.gap) {
@@ -193,8 +193,8 @@ struct OverviewView: View {
         }
     }
 
-    private func traffic(_ points: [HistoryPoint], layout: DashboardLayout) -> some View {
-        MiniTrafficCard(points: points, onOpen: { selectedTab = .vps })
+    private func traffic(_ days: [DailyBucket], layout: DashboardLayout) -> some View {
+        MiniTrafficCard(buckets: days, onOpen: { selectedTab = .vps })
             .frame(minHeight: layout.wide ? min(510, layout.size.height * 0.42) : 250)
             .dashboardPanel(inset: layout.inset)
     }
@@ -312,7 +312,7 @@ private struct TopClientRow: View {
     let peak: Int
     let barWidth: CGFloat
 
-    @State private var copied = false
+    @State private var copied = CopyFeedback()
     @State private var hovered = false
     @State private var copyHovered = false
     @FocusState private var copyFocused: Bool
@@ -360,16 +360,13 @@ private struct TopClientRow: View {
                 let text = client.email ?? client.name
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
-                copied = true
+                copied.show()
                 model.showToast("已复制「\(client.name)」的邮箱")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                    copied = false
-                }
             } label: {
-                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                Image(systemName: copied.isVisible ? "checkmark" : "doc.on.doc")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(copied ? ClientState.online.swiftColor : Color.secondary)
-                    .contentTransition(.symbolEffect(.replace))
+                    .foregroundStyle(copied.isVisible ? ClientState.online.textColor : Theme.secondaryText)
+                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                     .frame(width: 28, height: 28)
                     .background(
                         copyHovered ? Theme.rowHover : Color.clear,
@@ -378,13 +375,13 @@ private struct TopClientRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(copied ? "已复制" : "复制邮箱")
-            .accessibilityLabel(copied ? "已复制 \(client.name) 的邮箱" : "复制 \(client.name) 的邮箱")
+            .help(copied.isVisible ? "已复制" : "复制邮箱")
+            .accessibilityLabel(copied.isVisible ? "已复制 \(client.name) 的邮箱" : "复制 \(client.name) 的邮箱")
             .focused($copyFocused)
             .onHover { copyHovered = $0 }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: copyHovered)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: copied)
-            .opacity(hovered || copied || copyFocused ? 1 : 0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: copied.isVisible)
+            .opacity(hovered || copied.isVisible || copyFocused ? 1 : 0)
         }
         .padding(.horizontal, 6)
         .frame(height: Theme.overviewClientRowHeight)

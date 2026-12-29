@@ -5,7 +5,7 @@ import WebKit
 /// One ephemeral WebKit instance per login. Only this coordinator can advance
 /// from a confirmed account page to its services, then to a selected host.
 @MainActor
-final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigationDelegate {
+final class BandwagonWebAuthCoordinator: NSObject, ObservableObject {
     enum Phase: Equatable {
         case idle
         case authenticating(String)
@@ -202,8 +202,11 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
         phase = .failed(message)
     }
 
-    // MARK: - Navigation boundary
+}
 
+// MARK: - Navigation boundary
+
+extension BandwagonWebAuthCoordinator: WKNavigationDelegate {
     func allows(_ url: URL) -> Bool {
         guard let host = url.host?.lowercased(), url.user == nil, url.password == nil else { return false }
         if host == "127.0.0.1", url.scheme == "http" {
@@ -351,8 +354,11 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
         fail("连接官网", "无法连接 Bandwagon，请检查网络后重试。", error)
     }
 
-    // MARK: - Login and verification
+}
 
+// MARK: - Login and verification
+
+extension BandwagonWebAuthCoordinator {
     /// Return true only when the current document still needs observation.
     private func advance(_ page: BandwagonLoginPage, in view: WKWebView, observations: Int) async -> Bool {
         guard let url = view.url, allows(url) else { return false }
@@ -476,8 +482,11 @@ final class BandwagonWebAuthCoordinator: NSObject, ObservableObject, WKNavigatio
         return true
     }
 
-    // MARK: - Authenticated service discovery
+}
 
+// MARK: - Authenticated service discovery
+
+extension BandwagonWebAuthCoordinator {
     private static func origin(_ url: URL) -> String {
         var origin = "\(url.scheme ?? "")://\(url.host ?? "")"
         if let port = url.port, port != 443 { origin += ":\(port)" }

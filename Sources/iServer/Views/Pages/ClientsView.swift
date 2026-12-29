@@ -48,8 +48,16 @@ struct ClientsView: View {
     var body: some View {
         @Bindable var model = model
         Group {
-            if let clients = model.overview.xui?.clients, !clients.isEmpty, model.overview.xui?.error == nil {
-                browser(clients)
+            if let clients = model.overview.xui?.clients, !clients.isEmpty {
+                VStack(spacing: 0) {
+                    if let error = model.overview.xui?.error {
+                        ServiceFailureBanner(service: "3X-UI", needsSettings: model.xuiNeedsSettings,
+                                             error: error, selectedTab: $selectedTab)
+                            .padding(.horizontal, 18)
+                            .padding(.top, 12)
+                    }
+                    browser(clients)
+                }
             } else {
                 emptyState
             }

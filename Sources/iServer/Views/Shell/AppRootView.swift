@@ -18,6 +18,9 @@ struct AppRootView: View {
             } else {
                 ContentView()
                     .task { await model.start() }
+                    .onAppear {
+                        AppUpdateCenter.shared.startAutomaticUpdates(enabled: model.settings.autoUpdate)
+                    }
             }
         }
         .modifier(WindowAppearance(mode: model.settings.appearance))
@@ -25,7 +28,6 @@ struct AppRootView: View {
             await model.restoreSettings()
             LaunchOnboarding.completeForExistingInstallIfNeeded(settings: model.settings)
             showOnboarding = LaunchOnboarding.shouldShowWizard(settings: model.settings)
-            AppUpdateCenter.shared.startAutomaticUpdates(enabled: model.settings.autoUpdate)
             routingReady = true
         }
     }

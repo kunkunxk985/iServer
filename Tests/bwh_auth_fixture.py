@@ -117,6 +117,8 @@ class BWHAuthHandler(http.server.BaseHTTPRequestHandler):
                 return
             scenario = urllib.parse.parse_qs(url.query).get("scenario", ["simple"])[0]
             page = LOGIN
+            if scenario == "named-controls":
+                page = page.replace("</form>", '<input type="hidden" name="action" value="login"></form>')
             if scenario in ("captcha", "captcha-403"):
                 page += '<div class="g-recaptcha">Human check</div>'
             if scenario == "external":
@@ -136,6 +138,9 @@ class BWHAuthHandler(http.server.BaseHTTPRequestHandler):
             return
         self.server.requests[(scenario, url.path)] += 1
         if url.path == "/services/export-keys":
+            if scenario == "named-controls" and self.command != "POST":
+                self.send_page("Expected POST", 405)
+                return
             if scenario == "forbidden":
                 self.send_page("Unavailable", 403)
                 return
@@ -157,6 +162,11 @@ class BWHAuthHandler(http.server.BaseHTTPRequestHandler):
             export = ""
         if scenario == "external-export":
             export = LINK.replace("/services/export-keys", "https://example.invalid/export")
+        if scenario == "named-controls":
+            export = """<form method="POST" action="/services/export-keys">
+                <input type="hidden" name="action" value="export">
+                <input type="hidden" name="method" value="csv">
+                <button type="submit">Export all services with private API keys</button></form>"""
         if scenario == "form":
             export = """<form action="/services/export-keys"><input type="hidden" name="format" value="csv">
                 <button type="submit">Export all services with private API keys</button></form>"""
@@ -169,6 +179,12 @@ class BWHAuthHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
         scenario = self.cookie("scenario")
+        if self.path == "/services/export-keys" and scenario == "named-controls":
+            if form != {"action": ["export"], "method": ["csv"]}:
+                self.send_page("Bad request", 400)
+                return
+            self.do_GET()
+            return
         if self.path == "/dologin.php":
             self.server.logins[(scenario, form.get("password") == ["fixture-password"])] += 1
             if form.get("username") != ["tester@example.test"] or form.get("password") != ["fixture-password"]:

@@ -90,10 +90,10 @@ struct SecurityRegression {
         require(
             !settings.contains("settings.xuiTwoFactor =") &&
             !settings.contains("current[\"XUI_TWO_FACTOR\"] =") &&
-            settings.contains("\"XUI_TWO_FACTOR\",") &&
-            settings.contains("if !settings.xuiTwoFactor.isEmpty") &&
-            settings.contains("object.removeValue(forKey: \"XUI_TWO_FACTOR\")") &&
-            settings.contains("for key in secretKeys") &&
+            settings.contains("transientKeys = [\"XUI_TWO_FACTOR\", \"XUI_VERIFY_SSL\"]") &&
+            !settings.contains("object[\"XUI_TWO_FACTOR\"] =") &&
+            settings.contains("retiredKeys + transientKeys") &&
+            !settings.contains("UserDefaults.standard.set(object") &&
             appModel.contains("settings.xuiTwoFactor = \"\"") &&
             !settingsView.contains("$draft.xuiApiToken") &&
             !settingsView.contains("$draft.xuiTwoFactor") &&
@@ -102,7 +102,8 @@ struct SecurityRegression {
             !connectionFields.contains("不在此填写 API Token") &&
             !connectionFields.contains("使用面板 Web 登录") &&
             settings.contains("var xuiReady: Bool { !xuiBaseUrl.isEmpty && !xuiUsername.isEmpty && !xuiPassword.isEmpty }") &&
-            settingsView.contains("draft.xuiApiToken = \"\""),
+            !settingsView.contains("draft.xuiApiToken =") &&
+            appModel.contains("SettingsStore.savePreferences(newValue)"),
             "one-time 2FA codes must not be reloaded from disk or reused after a refresh attempt; 3X-UI settings UI is panel login only"
         )
 

@@ -61,29 +61,26 @@ struct TrafficForecast: Equatable, Sendable {
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> TrafficForecast? {
+        make(days: TrafficChartData.recentDays(from: points, calendar: calendar),
+             usedBytes: usedBytes, quotaBytes: quotaBytes, resetAt: resetAt, now: now)
+    }
+
+    static func make(
+        days: [DailyBucket], usedBytes: Int?, quotaBytes: Int?, resetAt: Int?, now: Date = Date()
+    ) -> TrafficForecast? {
         guard let used = usedBytes, used > 0,
               let quota = quotaBytes, quota > 0,
-              let reset = resetAt, reset > 0 else { return nil }
+              let reset = UnixTimestamp.seconds(resetAt) else { return nil }
 
-        let resetSeconds = reset > 1_000_000_000_000 ? Double(reset) / 1000 : Double(reset)
+        let resetSeconds = Double(reset)
         let daysLeft = (resetSeconds - now.timeIntervalSince1970) / 86_400
         guard daysLeft > 0 else { return nil }
 
-        let samples = TrafficChartData.samples(from: points)
-        let days = TrafficChartData.trimmed(
-            TrafficChartData.dailyBuckets(
-                from: TrafficChartData.visible(samples, range: .week),
-                calendar: calendar
-            ),
-            for: .week
-        )
         guard !days.isEmpty else { return nil }
 
         var total = 0
         for day in days {
-            let (withInbound, overflowInbound) = total.addingReportingOverflow(day.inbound)
-            let (withOutbound, overflowOutbound) = withInbound.addingReportingOverflow(day.outbound)
-            total = (overflowInbound || overflowOutbound) ? Int.max : withOutbound
+            total = TrafficBytes.add(total, TrafficBytes.add(day.inbound, day.outbound))
         }
         let daily = total / days.count
         guard daily > 0 else { return nil }

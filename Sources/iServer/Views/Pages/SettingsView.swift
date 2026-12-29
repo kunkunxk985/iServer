@@ -65,7 +65,6 @@ struct SettingsView: View {
         .onChange(of: draft.autoUpdate) { _, newValue in
             guard newValue != model.settings.autoUpdate else { return }
             performSave()
-            AppUpdateCenter.shared.startAutomaticUpdates(enabled: newValue)
         }
     }
 
@@ -233,7 +232,7 @@ struct SettingsView: View {
         switch updateCenter.phase {
         case .available(let update):
             return update.version
-        case .downloading, .installing:
+        case .waitingForInteraction, .downloading, .installing:
             return updateCenter.fallbackUpdate?.version
         case .idle, .checking, .upToDate, .failed:
             return nil
@@ -246,6 +245,8 @@ struct SettingsView: View {
             return "安装并重启"
         case .checking:
             return "检查中…"
+        case .waitingForInteraction:
+            return "等待安装"
         case .downloading:
             return "下载中…"
         case .installing:
@@ -264,6 +265,8 @@ struct SettingsView: View {
             return "正在检查更新…"
         case .available:
             return "发现新版本\(target)"
+        case .waitingForInteraction:
+            return "结束编辑或关闭弹窗后将自动安装更新并重启"
         case .downloading:
             return "正在下载\(target)…"
         case .installing:
@@ -309,14 +312,15 @@ struct SettingsView: View {
         guard !saving else { return }
         saving = true
         Task {
-            draft.xuiApiToken = ""
-            draft.xuiTwoFactor = ""
+            let updateChanged = draft.autoUpdate != model.settings.autoUpdate
             let didSave = await model.saveSettings(draft)
             saving = false
             saveFailed = !didSave
             if didSave {
                 draft = model.settings
-                draft.xuiTwoFactor = ""
+                if updateChanged {
+                    AppUpdateCenter.shared.startAutomaticUpdates(enabled: model.settings.autoUpdate)
+                }
                 model.showToast("设置已保存")
             }
         }

@@ -116,7 +116,7 @@ enum ReleaseUpdateClient {
     }
 
     private static func fetchLatestRelease(session: URLSession) async throws -> Data {
-        var request = URLRequest(url: latestReleaseAPI)
+        var request = URLRequest(url: latestReleaseAPI, cachePolicy: .reloadIgnoringLocalCacheData)
         applyGitHubAuth(to: &request, token: "")
 
         let data: Data

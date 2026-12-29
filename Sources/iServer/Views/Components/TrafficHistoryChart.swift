@@ -6,25 +6,29 @@ struct TrafficHistoryChart: View {
 
     @Binding var range: TrafficRange
     let wide: Bool
-    @State private var hoveredDate: Date?
     @State private var sampleCache = TrafficSampleCache()
+
+    var body: some View {
+        TrafficPlot(
+            visibleBuckets: sampleCache.buckets(for: points, range: range),
+            summary: sampleCache.summary(for: points, range: range),
+            xAxisDates: sampleCache.axisDates(for: points, range: range),
+            range: $range, wide: wide
+        )
+    }
+}
+
+/// Hover changes affect the plot, not the range aggregation.
+private struct TrafficPlot: View {
+    let visibleBuckets: [TrafficBucket]
+    let summary: TrafficSummary
+    let xAxisDates: [Date]
+    @Binding var range: TrafficRange
+    let wide: Bool
+    @State private var hoveredDate: Date?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var visibleBuckets: [TrafficBucket] {
-        sampleCache.buckets(for: points, range: range)
-    }
-
-    private var summary: TrafficSummary {
-        TrafficChartData.summary(for: visibleBuckets)
-    }
-
-    private var yMaximum: Double {
-        max(1, Double(summary.peak) * 1.18)
-    }
-
-    private var xAxisDates: [Date] {
-        sampleCache.axisDates(for: points, range: range)
-    }
+    private var yMaximum: Double { max(1, Double(summary.peak) * 1.18) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -83,9 +87,7 @@ struct TrafficHistoryChart: View {
 
     private var perBucketAverage: Int {
         guard !visibleBuckets.isEmpty else { return 0 }
-        let combined = summary.inboundTotal.addingReportingOverflow(summary.outboundTotal)
-        guard !combined.overflow else { return 0 }
-        return combined.partialValue / visibleBuckets.count
+        return TrafficBytes.add(summary.inboundTotal, summary.outboundTotal) / visibleBuckets.count
     }
 
     private var averageTitle: String {
@@ -314,10 +316,7 @@ struct TrafficHistoryChart: View {
     }
 
     private func nearestBucketDate(to date: Date) -> Date {
-        let candidates = visibleBuckets.map(\.date)
-        return candidates.min {
-            abs($0.timeIntervalSince(date)) < abs($1.timeIntervalSince(date))
-        } ?? date
+        nearestBucket(to: date)?.date ?? date
     }
 }
 
@@ -361,8 +360,7 @@ private struct FocusCard: View {
     }
 
     private var combinedBytes: Int {
-        let (sum, overflow) = bucket.inbound.addingReportingOverflow(bucket.outbound)
-        return overflow ? Int.max : sum
+        TrafficBytes.add(bucket.inbound, bucket.outbound)
     }
 
     var body: some View {

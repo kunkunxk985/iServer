@@ -3,10 +3,7 @@ import SwiftUI
 
 struct VPSView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var selectedTab: ContentView.Tab
-    @State private var copiedSpecID: String?
-    @State private var hoveredSpecID: String?
     @State private var showQuota = false
     @State private var range: TrafficRange = .week
 
@@ -72,7 +69,7 @@ struct VPSView: View {
                 }
             } else if bwh?.usedBytes != nil {
                 if let error = bwh?.error {
-                    BandwagonFailureBanner(error: error, selectedTab: $selectedTab)
+                    ServiceFailureBanner(service: "Bandwagon", needsSettings: model.bwhNeedsSettings, error: error, selectedTab: $selectedTab)
                 }
                 loadedSections(layout)
             } else if let error = bwh?.error {
@@ -180,7 +177,7 @@ struct VPSView: View {
                 }
                 HStack(alignment: .top, spacing: 20) {
                     ForEach(row) { item in
-                        specCell(item)
+                        SpecCell(item: item)
                     }
                     ForEach(0..<(columns - row.count), id: \.self) { _ in
                         Color.clear.frame(maxWidth: .infinity)
@@ -188,54 +185,6 @@ struct VPSView: View {
                 }
                 .padding(.vertical, rowPadding)
             }
-        }
-    }
-
-    private func specCell(_ item: SpecRow) -> some View {
-        let copyable = item.fraction == nil
-        let isHovered = hoveredSpecID == item.id
-        let isCopied = copiedSpecID == item.id
-        return ZStack(alignment: .topTrailing) {
-            InfoCell(icon: item.icon, title: item.title, value: item.value, barFraction: item.fraction)
-            if copyable {
-                Button {
-                    copySpec(item)
-                } label: {
-                    Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(isCopied ? ClientState.online.swiftColor : Theme.secondaryText)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .opacity(isHovered || isCopied ? 1 : 0)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
-                .help("复制\(item.title)")
-                .accessibilityLabel("复制\(item.title)")
-            }
-        }
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            if hovering {
-                hoveredSpecID = item.id
-            } else if hoveredSpecID == item.id {
-                hoveredSpecID = nil
-            }
-        }
-        .contextMenu {
-            Button("复制\(item.title)") {
-                copySpec(item)
-            }
-        }
-    }
-
-    private func copySpec(_ item: SpecRow) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(item.value, forType: .string)
-        copiedSpecID = item.id
-        model.showToast("已复制\(item.title)")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) {
-            if copiedSpecID == item.id { copiedSpecID = nil }
         }
     }
 
@@ -271,5 +220,45 @@ struct VPSView: View {
     private var heroIP: String? {
         guard let ip = bwh?.ip, !ip.isEmpty else { return nil }
         return ip
+    }
+}
+
+private struct SpecCell: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var feedback = CopyFeedback()
+    @State private var hovered = false
+    @FocusState private var copyFocused: Bool
+    let item: SpecRow
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            InfoCell(icon: item.icon, title: item.title, value: item.value, barFraction: item.fraction)
+            if item.fraction == nil {
+                Button(action: copy) {
+                    Image(systemName: feedback.isVisible ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(feedback.isVisible ? ClientState.online.textColor : Theme.secondaryText)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .focused($copyFocused)
+                .opacity(hovered || feedback.isVisible || copyFocused ? 1 : 0)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
+                .help("复制\(item.title)")
+                .accessibilityLabel("复制\(item.title)")
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .contextMenu { Button("复制\(item.title)", action: copy) }
+    }
+
+    private func copy() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(item.value, forType: .string)
+        feedback.show()
+        model.showToast("已复制\(item.title)")
     }
 }

@@ -1,3 +1,6 @@
+#if canImport(IServerRegressionCore)
+@testable import IServerRegressionCore
+#endif
 import Foundation
 
 /// App commands and the minimum size of the table copy target.

@@ -64,8 +64,10 @@ struct MenuBarPanel: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 12)
 
-            separator
-            clients
+            if let xui = model.overview.xui, xui.clients != nil || xui.error != nil {
+                separator
+                clients
+            }
             separator
 
             VStack(spacing: 0) {
@@ -95,7 +97,7 @@ struct MenuBarPanel: View {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
                     Text(ContentView.updatedLabel(fetchedAt, now: context.date))
                         .font(.system(size: 11.5))
-                        .foregroundStyle(model.isStale ? ClientState.warn.swiftColor : Theme.secondaryText)
+                        .foregroundStyle(model.isStale ? ClientState.warn.textColor : Theme.secondaryText)
                         .monospacedDigit()
                 }
             }
@@ -153,14 +155,14 @@ struct MenuBarPanel: View {
                             .minimumScaleFactor(0.85)
                     }
                 }
-                if let history = model.overview.bwhHistory, !history.isEmpty {
-                    WeekSparkline(points: history)
+                if !model.recentDays.isEmpty {
+                    WeekSparkline(days: model.recentDays)
                 }
                 if let forecast = model.forecast {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Image(systemName: forecast.verdict.icon)
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(forecast.verdict.tint)
+                            .foregroundStyle(forecast.verdict.textTint)
                         Text(forecast.headline)
                             .font(.system(size: 12))
                             .fixedSize(horizontal: false, vertical: true)
@@ -198,8 +200,7 @@ struct MenuBarPanel: View {
         } else {
             parts.append("套餐 \(ByteFormat.string(bwh.quotaBytes))")
         }
-        if let history = model.overview.bwhHistory,
-           let today = TrafficChartData.todayTotal(from: history) {
+        if let today = model.todayTotalBytes {
             parts.append("今日 \(ByteFormat.string(today))")
         }
         return parts.joined(separator: " · ")
@@ -209,8 +210,7 @@ struct MenuBarPanel: View {
     /// each a row that opens its detail sheet. A healthy panel shows one line.
     @ViewBuilder
     private var clients: some View {
-        if let xui = model.overview.xui, let list = xui.clients {
-            let flagged = list.filter { $0.state == .warn }
+        if let xui = model.overview.xui {
             VStack(alignment: .leading, spacing: 0) {
                 Text("客户端")
                     .font(.system(size: 11, weight: .semibold))
@@ -219,40 +219,43 @@ struct MenuBarPanel: View {
                     .padding(.top, 9)
                     .padding(.bottom, 3)
 
-                VStack(spacing: 0) {
-                    PanelItemRow(
-                        icon: "person.2.fill",
-                        badge: xui.onlineUnknown == true ? Theme.tertiaryText : ClientState.online.swiftColor,
-                        title: xui.onlineUnknown == true ? "在线状态未知" : "\(xui.onlineCount ?? 0) 个在线",
-                        detail: "共 \(xui.clientCount ?? list.count) 个"
-                    ) {
-                        openMain(tab: "clients")
-                    }
-                    ForEach(flagged.prefix(3)) { client in
+                if let list = xui.clients {
+                    let flagged = list.filter { $0.state == .warn }
+                    VStack(spacing: 0) {
                         PanelItemRow(
-                            icon: "exclamationmark",
-                            badge: ClientState.warn.swiftColor,
-                            title: client.name,
-                            detail: client.expiryWarning ?? client.percent.map { "已用 \(ByteFormat.percent($0))" } ?? "预警"
+                            icon: "person.2.fill",
+                            badge: xui.onlineUnknown == true ? Theme.tertiaryText : Theme.pillSuccessText,
+                            title: xui.onlineUnknown == true ? "在线状态未知" : "\(xui.onlineCount ?? 0) 个在线",
+                            detail: "共 \(xui.clientCount ?? list.count) 个"
                         ) {
                             openMain(tab: "clients")
-                            model.inspectedClientID = client.id
+                        }
+                        ForEach(flagged.prefix(3)) { client in
+                            PanelItemRow(
+                                icon: "exclamationmark",
+                                badge: Theme.pillWarningText,
+                                title: client.name,
+                                detail: client.expiryWarning ?? client.percent.map { "已用 \(ByteFormat.percent($0))" } ?? "预警"
+                            ) {
+                                openMain(tab: "clients")
+                                model.inspectedClientID = client.id
+                            }
+                        }
+                        if flagged.isEmpty, let top = list.first {
+                            PanelItemRow(
+                                icon: "chart.bar.fill",
+                                badge: Theme.pillAccentText,
+                                title: top.name,
+                                detail: "用量最高 \(ByteFormat.string(top.used))"
+                            ) {
+                                openMain(tab: "clients")
+                                model.inspectedClientID = top.id
+                            }
                         }
                     }
-                    if flagged.isEmpty, let top = list.first {
-                        PanelItemRow(
-                            icon: "chart.bar.fill",
-                            badge: Theme.accent,
-                            title: top.name,
-                            detail: "用量最高 \(ByteFormat.string(top.used))"
-                        ) {
-                            openMain(tab: "clients")
-                            model.inspectedClientID = top.id
-                        }
-                    }
+                    .padding(.horizontal, 5)
+                    .padding(.bottom, 5)
                 }
-                .padding(.horizontal, 5)
-                .padding(.bottom, 5)
 
                 if let error = xui.error {
                     errorLine(error)
@@ -267,7 +270,7 @@ struct MenuBarPanel: View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 11))
-                .foregroundStyle(Theme.warning)
+                .foregroundStyle(Theme.pillWarningText)
             Text(message)
                 .font(.system(size: 11.5))
                 .foregroundStyle(Theme.secondaryText)
@@ -297,15 +300,12 @@ struct MenuBarPanel: View {
 /// Seven daily totals, oldest at the left. Empty days stay in the line so a
 /// quiet week does not collapse into a single spike.
 private struct WeekSparkline: View {
-    let points: [HistoryPoint]
+    let days: [DailyBucket]
 
     var body: some View {
-        let days = Array(TrafficChartData.dailyBuckets(
-            from: TrafficChartData.samples(from: points)
-        ).suffix(7))
-        let amounts = days.map { $0.inbound + $0.outbound }
+        let amounts = days.map { TrafficBytes.add($0.inbound, $0.outbound) }
         let totals = amounts.map { TrafficChartData.valueLabel($0) }
-        let weekTotal = amounts.reduce(0, +)
+        let weekTotal = amounts.reduce(0, TrafficBytes.add)
         let peak = amounts.max() ?? 0
         VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -385,7 +385,7 @@ private struct PanelItemRow: View {
             HStack(spacing: 10) {
                 Image(systemName: icon)
                     .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.badgeGlyph)
                     .frame(width: 26, height: 26)
                     .background(badge, in: Circle())
                 Text(title)

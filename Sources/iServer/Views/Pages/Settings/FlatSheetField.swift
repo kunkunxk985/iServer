@@ -91,13 +91,19 @@ enum SheetVerificationFeedback: Equatable {
     case running(String)
     case passed(milliseconds: Int)
     case failed(String)
+
+    static func passed(since start: ContinuousClock.Instant) -> Self {
+        let elapsed = (ContinuousClock.now - start).components
+        let ms = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
+        return .passed(milliseconds: max(1, Int(ms)))
+    }
 }
 
 struct SheetInlineFeedbackView: View {
     let feedback: SheetVerificationFeedback
     var onCopyDiagnostic: (() -> Void)? = nil
 
-    @State private var copied = false
+    @State private var copied = CopyFeedback()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -138,16 +144,13 @@ struct SheetInlineFeedbackView: View {
                 if let onCopyDiagnostic {
                     Button {
                         onCopyDiagnostic()
-                        copied = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                            copied = false
-                        }
+                        copied.show()
                     } label: {
-                        Label(copied ? "已复制诊断摘要" : "复制诊断摘要", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        Label(copied.isVisible ? "已复制诊断摘要" : "复制诊断摘要", systemImage: copied.isVisible ? "checkmark" : "doc.on.doc")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: copied)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: copied.isVisible)
                 }
             }
         }

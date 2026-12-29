@@ -1,16 +1,18 @@
 import SwiftUI
 
-/// The Bandwagon refresh-failure banner, shared by Overview and VPS.
-struct BandwagonFailureBanner: View {
+/// Keep the previous data visible while offering the appropriate recovery action.
+struct ServiceFailureBanner: View {
+    let service: String
+    let needsSettings: Bool
     let error: String
     @Binding var selectedTab: ContentView.Tab
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let failure = ServiceFailure(
-            service: "Bandwagon",
+            service: service,
             error: error,
-            needsSettings: model.bwhNeedsSettings
+            needsSettings: needsSettings
         )
         StatusBanner(
             title: failure.staleTitle,
@@ -26,7 +28,7 @@ struct BandwagonFailureBanner: View {
             },
             secondaryActionTitle: "复制诊断",
             secondaryAction: {
-                model.copyDiagnosticSummary(for: "Bandwagon")
+                model.copyDiagnosticSummary(for: service)
             }
         )
     }

@@ -1,5 +1,12 @@
 import Foundation
 
+enum TrafficBytes {
+    static func add(_ lhs: Int, _ rhs: Int) -> Int {
+        let (result, overflow) = max(0, lhs).addingReportingOverflow(max(0, rhs))
+        return overflow ? .max : result
+    }
+}
+
 struct OverviewResponse: Codable {
     var fetchedAt: Double? = nil
     var bwh: BWHOverview? = nil
@@ -80,7 +87,7 @@ struct Client: Codable, Identifiable, Hashable {
     /// or unset.
     var delayedStartDays: Int? {
         guard let expiryTime, expiryTime < 0 else { return nil }
-        return Int((Double(-expiryTime) / 86_400_000).rounded())
+        return Int((-Double(expiryTime) / 86_400_000).rounded())
     }
 
     var name: String {
@@ -160,8 +167,7 @@ struct Client: Codable, Identifiable, Hashable {
     var quotaLabel: String { ByteFormat.quota(total) }
 
     private static func unixDate(_ stamp: Int?) -> Date? {
-        guard var stamp, stamp > 0 else { return nil }
-        if stamp < 100_000_000_000 { stamp *= 1000 }
+        guard let stamp = UnixTimestamp.panelMilliseconds(stamp) else { return nil }
         return Date(timeIntervalSince1970: Double(stamp) / 1000)
     }
 
@@ -231,6 +237,22 @@ struct ClientChanges: Equatable, Sendable {
     var expiryTime: Int? = nil
 
     var isEmpty: Bool { enable == nil && totalBytes == nil && expiryTime == nil }
+}
+
+enum UnixTimestamp {
+    /// Normalize Unix seconds / milliseconds before calling Calendar. Reject
+    /// values outside the positive, four-digit Gregorian year range.
+    static func seconds(_ raw: Int?) -> Int? {
+        guard let raw, raw > 0 else { return nil }
+        let value = raw >= 1_000_000_000_000 ? raw / 1000 : raw
+        return value <= 253_402_300_799 ? value : nil
+    }
+
+    /// 3X-UI uses milliseconds internally. Older panels report whole seconds.
+    static func panelMilliseconds(_ raw: Int?) -> Int? {
+        guard let raw, raw > 0, raw <= 253_402_300_799_999 else { return nil }
+        return raw < 100_000_000_000 ? raw * 1000 : raw
+    }
 }
 
 struct HistoryPoint: Codable, Hashable, Sendable {
@@ -323,22 +345,22 @@ enum ByteFormat {
     }
 
     static func daysLeft(resetAt: Int?) -> String {
-        guard let resetAt, resetAt > 0 else { return "—" }
-        let seconds = resetAt > 1_000_000_000_000 ? Double(resetAt) / 1000 : Double(resetAt)
+        guard let value = UnixTimestamp.seconds(resetAt) else { return "—" }
+        let seconds = Double(value)
         let days = max(0, (seconds - Date().timeIntervalSince1970) / 86400)
         if days >= 10 || abs(days - days.rounded()) < 0.05 && days >= 1 { return String(format: "%.0f 天", days) }
         return String(format: "%.1f 天", days)
     }
 
     static func resetDate(_ resetAt: Int?) -> String? {
-        guard let resetAt, resetAt > 0 else { return nil }
-        let seconds = resetAt > 1_000_000_000_000 ? Double(resetAt) / 1000 : Double(resetAt)
+        guard let value = UnixTimestamp.seconds(resetAt) else { return nil }
+        let seconds = Double(value)
         return DateFormats.string("M月d日", Date(timeIntervalSince1970: seconds))
     }
 
     static func resetDateTime(_ resetAt: Int?) -> String? {
-        guard let resetAt, resetAt > 0 else { return nil }
-        let seconds = resetAt > 1_000_000_000_000 ? Double(resetAt) / 1000 : Double(resetAt)
+        guard let value = UnixTimestamp.seconds(resetAt) else { return nil }
+        let seconds = Double(value)
         return DateFormats.string("M月d日 HH:mm", Date(timeIntervalSince1970: seconds))
     }
 }

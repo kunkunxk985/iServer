@@ -65,6 +65,8 @@ enum BandwagonLoginPage: Equatable {
 /// Each action rechecks its own preconditions in the same JS turn as the action.
 enum BandwagonLoginDocument {
     private static let snapshot = #"""
+    // Named controls (e.g. <input name="action">) can shadow form properties.
+    const formValue = (form, name) => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, name).get.call(form);
     const shown = el => el && !el.closest('[hidden], [inert]') && el.getClientRects().length > 0
         && getComputedStyle(el).visibility === 'visible';
     const visible = selector => Array.from(document.querySelectorAll(selector)).filter(shown);
@@ -142,7 +144,7 @@ enum BandwagonLoginDocument {
     const codeInputs = codeFields.filter(el => el.form && !el.disabled && !el.readOnly);
     const formForCode = codeInputs[0]?.form;
     const splitCode = codeInputs.length > 1 && codeInputs.length <= 10 && codeInputs.every(el => el.maxLength === 1);
-    const submitters = formForCode ? Array.from(formForCode.elements).filter(el =>
+    const submitters = formForCode ? Array.from(formValue(formForCode, 'elements')).filter(el =>
         el.type === 'submit' && shown(el) && !el.disabled) : [];
     const confirmers = submitters.filter(el => {
         const label = (el.innerText || el.getAttribute('value') || '').trim();
@@ -155,11 +157,11 @@ enum BandwagonLoginDocument {
     function acceptsCode() {
         if (!challenge || login || captcha || !formForCode || (!splitCode && codeInputs.length !== 1)
             || codeInputs.some(el => el.form !== formForCode) || (submitters.length && !confirmation)) return false;
-        if (Array.from(formForCode.elements).some(el => shown(el) && !el.disabled
+        if (Array.from(formValue(formForCode, 'elements')).some(el => shown(el) && !el.disabled
             && !codeInputs.includes(el) && !/^(hidden|button|submit|reset|fieldset)$/i.test(el.type || el.localName))) return false;
-        const url = new URL(confirmation?.hasAttribute('formaction') ? confirmation.formAction : formForCode.action);
-        const method = confirmation?.hasAttribute('formmethod') ? confirmation.formMethod : formForCode.method;
-        const target = confirmation?.formTarget || formForCode.target;
+        const url = new URL(confirmation?.hasAttribute('formaction') ? confirmation.formAction : formValue(formForCode, 'action'));
+        const method = confirmation?.hasAttribute('formmethod') ? confirmation.formMethod : formValue(formForCode, 'method');
+        const target = confirmation?.formTarget || formValue(formForCode, 'target');
         return url.origin === location.origin && !url.username && !url.password && method.toLowerCase() === 'post'
             && (!target || target === '_self');
     }
@@ -177,10 +179,12 @@ enum BandwagonLoginDocument {
     if (location.origin !== expectedOrigin || !login || challenge) return 'changed';
     const form = pass.form;
     const submit = Array.from(form.querySelectorAll('button:not([type]), button[type="submit"], input[type="submit"]')).find(shown);
-    const action = submit?.hasAttribute('formaction') ? submit.formAction : form.action;
-    const method = submit?.hasAttribute('formmethod') ? submit.formMethod : form.method;
-    if (new URL(action).origin !== location.origin || method.toLowerCase() !== 'post'
-        || (form.target && form.target !== '_self') || (submit?.formTarget && submit.formTarget !== '_self')) return 'manual';
+    const action = submit?.hasAttribute('formaction') ? submit.formAction : formValue(form, 'action');
+    const method = submit?.hasAttribute('formmethod') ? submit.formMethod : formValue(form, 'method');
+    const loginURL = new URL(action, document.baseURI);
+    const target = formValue(form, 'target');
+    if (loginURL.origin !== location.origin || loginURL.username || loginURL.password || method.toLowerCase() !== 'post'
+        || (target && target !== '_self') || (submit?.formTarget && submit.formTarget !== '_self')) return 'manual';
     for (const [field, value] of [[user, loginEmail], [pass, loginPassword]]) {
         field.value = value;
         field.dispatchEvent(new Event('input', { bubbles: true }));
@@ -214,17 +218,17 @@ enum BandwagonLoginDocument {
         return { changed: true };
     const form = exportControl.form;
     const target = exportControl.href || exportControl.dataset.href || exportControl.dataset.url
-        || (exportControl.hasAttribute('formaction') ? exportControl.formAction : form?.action);
+        || (exportControl.hasAttribute('formaction') ? exportControl.formAction : (form && formValue(form, 'action')));
     if (!target) return { unsupported: true };
     const url = new URL(target, document.baseURI);
     if (url.origin !== location.origin || url.username || url.password) return { unsupported: true };
     const options = { credentials: 'same-origin', mode: 'same-origin', cache: 'no-store' };
     if (form) {
-        if (Array.from(form.elements).some(el => !/^(hidden|submit|button)$/i.test(el.type))) return { unsupported: true };
+        if (Array.from(formValue(form, 'elements')).some(el => !/^(hidden|submit|button)$/i.test(el.type))) return { unsupported: true };
         const data = new URLSearchParams(new FormData(form));
         if (exportControl.name) data.set(exportControl.name, exportControl.value);
-        const method = exportControl.hasAttribute('formmethod') ? exportControl.formMethod : form.method;
-        if (method === 'post') {
+        const method = exportControl.hasAttribute('formmethod') ? exportControl.formMethod : formValue(form, 'method');
+        if (method.toLowerCase() === 'post') {
             options.method = 'POST';
             options.body = data;
         } else {

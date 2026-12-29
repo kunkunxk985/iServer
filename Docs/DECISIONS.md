@@ -13,12 +13,12 @@
 
 - 尺寸用像素扫描量：`scripts/measure-screenshot.py`。
 - 工程自包含、无外部依赖：`Tests/BuildConfigRegression.swift`。
-- 设置文件保存连接凭据，钥匙串同步由独立辅助程序负责。见 `Tests/SecurityRegression.swift`。
+- 连接凭据保存在仅当前用户可读写的设置文件中，偏好备份仅保留非敏感字段。需要恢复时再调用钥匙串辅助程序。见 `Tests/StateRegression.swift` 和 `Tests/SecurityRegression.swift`。
 - 3X-UI 写操作夹具与请求体校验：`Tests/http_fixture.py`、`Tests/HTTPRegression.swift`。
 - macOS 26 SDK 产物标记（`-platform_version … 27.0`）：`Tests/BuildConfigRegression.swift`。
 
 ## 发布兼容性
 
-- 应用名、可执行文件、安装包和更新仓库使用 iServer。版本来自 `packaging/Info.plist`，打包脚本检查标签与应用版本是否相同。
+- 应用名、可执行文件、安装包和更新仓库使用 iServer。版本来自 `packaging/Info.plist`，打包脚本检查标签与应用版本是否相同。发布流程在打包前运行完整回归，手动运行时必须指定已有版本标签，发布前会再次核对该标签。
 - 保留 `com.kun.bandwagon`、旧配置目录和凭据辅助程序的标识，确保能读取用户已有的设置和钥匙串副本。
 - 更新程序只接受与标签匹配的 iServer 安装包，挂载前核对 GitHub 返回的 SHA-256，再检查应用标识、可执行文件名、版本和签名。见 `Tests/ReleaseUpdateRegression.swift`。

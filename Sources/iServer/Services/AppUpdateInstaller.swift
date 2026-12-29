@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import CryptoKit
+import Darwin
 import Foundation
 
 /// Checks GitHub for updates and replaces the installed `iServer.app` in place.
@@ -12,6 +13,7 @@ final class AppUpdateCenter: ObservableObject {
         case idle
         case checking
         case available(ReleaseUpdateInfo)
+        case waitingForInteraction
         case downloading
         case installing
         case upToDate
@@ -29,18 +31,21 @@ final class AppUpdateCenter: ObservableObject {
 
     var isBusy: Bool {
         switch phase {
-        case .checking, .downloading, .installing:
+        case .checking, .waitingForInteraction, .downloading, .installing:
             return true
         case .idle, .available, .upToDate, .failed:
             return false
         }
     }
 
-    /// Starts the automatic update loop: one check shortly after launch,
-    /// then again every few hours while the app runs. A newer release is
-    /// downloaded and installed right away — the app quits and relaunches
-    /// into it — instead of waiting for a tap in Settings. Calling it again
-    /// is a no-op; passing `enabled: false` stops the loop.
+    /// Auto-installation pauses during login, modal sheets and text edits.
+    var interactionInProgress: Bool {
+        NSApp.modalWindow != nil || NSApp.windows.contains { window in
+            window.attachedSheet != nil || (window.isKeyWindow &&
+                (window.firstResponder as? NSTextView)?.isEditable == true)
+        }
+    }
+
     func startAutomaticUpdates(enabled: Bool) {
         guard enabled else {
             autoTask?.cancel()
@@ -74,7 +79,7 @@ final class AppUpdateCenter: ObservableObject {
         switch phase {
         case .upToDate, .failed:
             phase = .idle
-        case .idle, .checking, .available, .downloading, .installing:
+        case .idle, .checking, .available, .waitingForInteraction, .downloading, .installing:
             break
         }
     }
@@ -93,6 +98,7 @@ final class AppUpdateCenter: ObservableObject {
         fallbackUpdate = nil
         do {
             let outcome = try await ReleaseUpdateClient.checkForUpdate()
+            try Task.checkCancellation()
             switch outcome {
             case .upToDate:
                 phase = .upToDate
@@ -100,28 +106,50 @@ final class AppUpdateCenter: ObservableObject {
             case .updateAvailable(let info):
                 fallbackUpdate = info
                 if autoInstall {
-                    await performInstall(package: info)
+                    await performInstall(package: info, automatic: true)
                 } else {
                     phase = .available(info)
                 }
             }
-        } catch let error as ReleaseUpdateError {
-            phase = .failed(error.localizedDescription)
-            scheduleAutoReset()
         } catch {
-            phase = .failed("暂时连不上，稍后再试")
+            guard !Task.isCancelled else { phase = .idle; return }
+            phase = .failed((error as? ReleaseUpdateError)?.localizedDescription ?? "暂时连不上，稍后再试")
             scheduleAutoReset()
         }
     }
 
-    private func performInstall(package: ReleaseUpdateInfo) async {
-        phase = .downloading
+    private func waitForInteraction() async throws {
+        while interactionInProgress {
+            phase = .waitingForInteraction
+            try await Task.sleep(for: .seconds(15))
+        }
+    }
+
+    private func performInstall(package: ReleaseUpdateInfo, automatic: Bool = false) async {
         do {
+            if automatic { try await waitForInteraction() }
+            try Task.checkCancellation()
+            phase = .downloading
             let installed = try await AppUpdateInstaller.prepare(package: package)
+            var handedOff = false
+            defer {
+                if !handedOff { installed.discard() }
+            }
+            // A sheet may have opened while the image was downloading.
+            if automatic { try await waitForInteraction() }
+            try Task.checkCancellation()
             phase = .installing
-            try AppUpdateInstaller.swapInAfterQuit(preparedApp: installed.app, workDirectory: installed.work)
+            do {
+                try AppUpdateInstaller.installAndRelaunch(installed)
+                handedOff = true
+            } catch AppUpdateInstaller.Failure.cannotRestore {
+                // The original is still inside the staging directory.
+                handedOff = true
+                throw AppUpdateInstaller.Failure.cannotRestore
+            }
             NSApp.terminate(nil)
         } catch {
+            guard !Task.isCancelled else { phase = .available(package); return }
             phase = .failed(error.localizedDescription)
             scheduleAutoReset()
         }
@@ -133,9 +161,13 @@ enum AppUpdateInstaller {
     static let bundleIdentifier = "com.kun.bandwagon"
     static let applicationsPath = "/Applications"
 
-    struct Prepared {
+    struct Prepared: Sendable {
         let app: URL
         let work: URL
+
+        func discard() {
+            DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: work) }
+        }
     }
 
     enum Failure: LocalizedError {
@@ -145,6 +177,7 @@ enum AppUpdateInstaller {
         case unreadablePackage
         case wrongApp
         case cannotReplace
+        case cannotRestore
 
         var errorDescription: String? {
             switch self {
@@ -158,6 +191,8 @@ enum AppUpdateInstaller {
                 return "安装包无法打开"
             case .wrongApp:
                 return "安装包中的应用名称或版本与此次更新不符"
+            case .cannotRestore:
+                return "未能自动还原旧版本，已保留备份。"
             case .cannotReplace:
                 return "没有权限替换当前的应用"
             }
@@ -165,12 +200,13 @@ enum AppUpdateInstaller {
     }
 
     static func prepare(package: ReleaseUpdateInfo) async throws -> Prepared {
+        try Task.checkCancellation()
         let destination = runningAppBundleURL()
         try validateInstallLocation(destination)
 
-        let work = FileManager.default.temporaryDirectory
-            .appendingPathComponent("iServer-update-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        // The staging and installed bundles must reside on one filesystem.
+        let work = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                               appropriateFor: destination, create: true)
         let archive = work.appendingPathComponent(package.dmgDownloadURL.lastPathComponent)
         let expanded = work.appendingPathComponent("expanded", isDirectory: true)
 
@@ -179,6 +215,7 @@ enum AppUpdateInstaller {
             var request = URLRequest(url: package.dmgDownloadURL)
             ReleaseUpdateClient.applyGitHubAuth(to: &request, token: "")
             let (downloaded, response) = try await URLSession.shared.download(for: request)
+            try Task.checkCancellation()
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard (200 ... 299).contains(code) else { throw Failure.downloadFailed }
             if FileManager.default.fileExists(atPath: archive.path) {
@@ -189,81 +226,104 @@ enum AppUpdateInstaller {
             } catch {
                 try FileManager.default.copyItem(at: downloaded, to: archive)
             }
-            try verifyArchive(archive, sha256: package.sha256)
-            let stagedApp = try expandReleaseArchive(at: archive, into: expanded, work: work)
-            try verifyApp(stagedApp, version: package.version)
+            try await blocking { try verifyArchive(archive, sha256: package.sha256) }
+            let stagedApp = try await blocking {
+                try expandReleaseArchive(at: archive, into: expanded, work: work)
+            }
+            try await blocking { try verifyApp(stagedApp, version: package.version) }
             return Prepared(app: stagedApp, work: work)
-        } catch let failure as Failure {
-            try? FileManager.default.removeItem(at: work)
-            throw failure
         } catch {
             try? FileManager.default.removeItem(at: work)
-            throw Failure.downloadFailed
+            try Task.checkCancellation()
+            throw (error as? Failure) ?? Failure.downloadFailed
         }
     }
 
-    static func swapInAfterQuit(preparedApp: URL, workDirectory: URL) throws {
+    /// Let hdiutil finish and detach cleanly even if cancelled mid-operation.
+    /// None of these synchronous subprocess waits should occupy a Swift executor.
+    static func blocking<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async throws -> T {
+        try Task.checkCancellation()
+        let value: T = try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(with: Result { try operation() })
+            }
+        }
+        try Task.checkCancellation()
+        return value
+    }
+
+    /// Atomic on APFS. If the relaunch helper cannot start, swap the old
+    /// bundle straight back. Never remove a working install to make room.
+    static func exchange(_ staged: URL, with destination: URL, launch: () throws -> Void) throws {
+        func swap() -> Bool {
+            renamex_np(staged.path, destination.path, UInt32(RENAME_SWAP)) == 0
+        }
+        guard swap() else { throw Failure.cannotReplace }
+        do {
+            try launch()
+        } catch {
+            guard swap() else { throw Failure.cannotRestore }
+            throw error
+        }
+    }
+
+    static func installAndRelaunch(_ prepared: Prepared) throws {
+        try Task.checkCancellation()
         let destination = runningAppBundleURL()
         try validateInstallLocation(destination)
-        let parent = destination.deletingLastPathComponent()
-        let staging = parent.appendingPathComponent("iServer.app.update-staging", isDirectory: true)
-        let backup = parent.appendingPathComponent("iServer.app.pre-update-backup", isDirectory: true)
-        let script = workDirectory.appendingPathComponent("install.sh")
-        let body = """
-        #!/bin/bash
-        set -euo pipefail
-        DEST=\(shellQuote(destination.path))
-        NEW=\(shellQuote(preparedApp.path))
-        STAGING=\(shellQuote(staging.path))
-        BACKUP=\(shellQuote(backup.path))
-        WORK=\(shellQuote(workDirectory.path))
-
-        restore_backup() {
-          rm -rf "$DEST"
-          if [[ -d "$BACKUP" ]]; then
-            ditto "$BACKUP" "$DEST"
-          fi
-        }
-
-        while kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do
-          sleep 0.2
-        done
-
-        rm -rf "$STAGING"
-        if ! ditto "$NEW" "$STAGING"; then
-          exit 1
-        fi
-        rm -rf "$BACKUP"
-        if [[ -d "$DEST" ]]; then
-          ditto "$DEST" "$BACKUP"
-        fi
-
-        rm -rf "$DEST"
-        if ! mv "$STAGING" "$DEST"; then
-          restore_backup
-          exit 1
-        fi
-
-        open "$DEST" || true
-        rm -rf "$BACKUP" "$WORK"
-        """
-        try body.write(to: script, atomically: true, encoding: .utf8)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
-        process.arguments = [script.path]
+        process.arguments = ["-c", relaunchScript, "iServer-update", destination.path, prepared.app.path,
+                             prepared.work.path, String(ProcessInfo.processInfo.processIdentifier), "/usr/bin/open"]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        try process.run()
+        try exchange(prepared.app, with: destination) { try process.run() }
     }
+
+    /// Arguments are passed as argv, never interpolated into shell source.
+    /// After the swap, BACKUP contains the previously running app. If launch
+    /// fails, keep both bundles until the original has been restored.
+    static let relaunchScript = #"""
+    set -eu
+    DEST="$1"
+    BACKUP="$2"
+    WORK="$3"
+    PARENT="$4"
+    OPEN="$5"
+    ATTEMPTS="${6:-150}"
+    [[ "$WORK" == /* && "$WORK" != / && ! -L "$WORK" && "$DEST" != "$WORK/"* ]]
+    [[ "$BACKUP" == "$WORK/"* && -d "$BACKUP" && ! -L "$BACKUP" && -d "$DEST" && ! -L "$DEST" ]]
+
+    restore_previous() {
+      [[ ! -e "$WORK/failed.app" ]] || return 1
+      /bin/mv "$DEST" "$WORK/failed.app" || return 1
+      if ! /bin/mv "$BACKUP" "$DEST"; then
+        /bin/mv "$WORK/failed.app" "$DEST"
+        return 1
+      fi
+    }
+
+    for (( i=0; i<ATTEMPTS; i++ )); do
+      if ! kill -0 "$PARENT" 2>/dev/null; then
+        if ! "$OPEN" "$DEST"; then
+          restore_previous || exit 1
+          "$OPEN" "$DEST" || exit 1
+        fi
+        /bin/rm -rf "$WORK"
+        exit 0
+      fi
+      /bin/sleep 0.2
+    done
+    # If the parent refused to quit, put its own bundle back without relaunching.
+    restore_previous || exit 1
+    /bin/rm -rf "$WORK"
+    exit 1
+    """#
 
     static func isRunningFromApplications(_ bundleURL: URL) -> Bool {
         let destination = bundleURL.resolvingSymlinksInPath()
         guard destination.lastPathComponent == appName else { return false }
         return destination.deletingLastPathComponent().path == applicationsPath
-    }
-
-    static func shellQuote(_ path: String) -> String {
-        "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     private static func runningAppBundleURL() -> URL {
@@ -286,9 +346,13 @@ enum AppUpdateInstaller {
 
         let mount = work.appendingPathComponent("mount", isDirectory: true)
         try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
-        try run("/usr/bin/hdiutil", ["attach", "-nobrowse", "-readonly", "-mountpoint", mount.path, archive.path])
+        try run("/usr/bin/hdiutil", ["attach", "-nobrowse", "-noautoopen", "-readonly", "-mountpoint", mount.path, archive.path])
         defer {
-            _ = try? run("/usr/bin/hdiutil", ["detach", mount.path, "-quiet"])
+            do {
+                try run("/usr/bin/hdiutil", ["detach", mount.path, "-quiet"])
+            } catch {
+                try? run("/usr/bin/hdiutil", ["detach", "-force", mount.path, "-quiet"])
+            }
         }
         guard let mounted = findApp(in: mount) else { throw Failure.unreadablePackage }
         let staged = expanded.appendingPathComponent(appName, isDirectory: true)
@@ -299,18 +363,22 @@ enum AppUpdateInstaller {
         return staged
     }
 
-    private static func findApp(in root: URL) -> URL? {
-        let fileManager = FileManager.default
+    static func findApp(in root: URL) -> URL? {
+        // A disk image often contains a link to the user's Applications folder.
+        // Never follow it (or a symlink masquerading as the release bundle).
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+        func realDirectory(_ url: URL) -> Bool {
+            guard let values = try? url.resourceValues(forKeys: keys) else { return false }
+            return values.isDirectory == true && values.isSymbolicLink == false
+        }
         let direct = root.appendingPathComponent(appName)
-        if fileManager.fileExists(atPath: direct.path) { return direct }
-        guard let children = try? fileManager.contentsOfDirectory(
-            at: root,
-            includingPropertiesForKeys: nil
-        ) else { return nil }
-        for child in children {
-            if child.lastPathComponent == appName { return child }
+        if realDirectory(direct) { return direct }
+        let children = try? FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: Array(keys)
+        )
+        for child in children ?? [] where realDirectory(child) {
             let nested = child.appendingPathComponent(appName)
-            if fileManager.fileExists(atPath: nested.path) { return nested }
+            if realDirectory(nested) { return nested }
         }
         return nil
     }
@@ -337,6 +405,9 @@ enum AppUpdateInstaller {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
         try process.run()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw Failure.unreadablePackage }

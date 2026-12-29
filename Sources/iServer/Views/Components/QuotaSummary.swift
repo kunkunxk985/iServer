@@ -11,8 +11,7 @@ struct QuotaSummary: View {
         return max(0, limit - used)
     }
     private var today: String {
-        guard let points = model.overview.bwhHistory,
-              let total = TrafficChartData.todayTotal(from: points) else { return "—" }
+        guard let total = model.todayTotalBytes else { return "—" }
         return TrafficChartData.valueLabel(total)
     }
 

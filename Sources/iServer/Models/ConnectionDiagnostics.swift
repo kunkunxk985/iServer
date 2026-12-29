@@ -1,4 +1,5 @@
 import CFNetwork
+import Darwin
 import Foundation
 
 /// Sanitized connection diagnostic snapshot for one-click troubleshooting copy.
@@ -126,6 +127,10 @@ enum ConnectionDiagnostics {
             pathOnly = "/" + pathOnly
         }
 
+        // A panel's webBasePath may itself be a private, randomly generated string.
+        if let panel = pathOnly.range(of: "/panel/api/") {
+            pathOnly = String(pathOnly[panel.lowerBound...])
+        }
         // Strip trailing client identifiers in 3X-UI client write endpoints.
         for prefix in ["/panel/api/clients/get/", "/panel/api/clients/update/", "/panel/api/clients/resetTraffic/"] {
             if pathOnly.hasPrefix(prefix) {
@@ -207,13 +212,12 @@ enum ConnectionDiagnostics {
         var output = input
 
         // 1. Exact caller-provided secrets (passwords, VEID, API key, panel URL/host, username).
-        for secret in extraSecrets {
-            let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.count >= 3 else { continue }
-            output = output.replacingOccurrences(of: trimmed, with: "[已脱敏]")
-            if let url = URL(string: trimmed), let host = url.host, host.count >= 3 {
-                output = output.replacingOccurrences(of: host, with: "[已脱敏]")
-            }
+        let secrets = extraSecrets.flatMap { secret -> [String] in
+            let value = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+            return [value, URL(string: value)?.host ?? ""].filter { $0.count >= 3 }
+        }
+        for value in Set(secrets).sorted(by: { $0.count > $1.count }) {
+            output = output.replacingOccurrences(of: value, with: "[已脱敏]")
         }
 
         // 2. Bandwagon private API keys (`private_...`).
@@ -230,16 +234,22 @@ enum ConnectionDiagnostics {
             options: .regularExpression
         )
 
-        // 4. IPv4 literals (both public server IPs and 198.18.x.x fake-IPs).
+        // Validate candidate literals with inet_pton so a clock such as
+        // 12:34:56 is preserved. IPv4-mapped IPv6 must be considered first.
+        let candidates = output.matches(of: /\[[0-9A-Fa-f:.]+(?:%[\w.]+)?\](?::[0-9]+)?|[0-9A-Fa-f:]*:[0-9A-Fa-f:.]+(?:%[\w.]+)?/)
+        for match in candidates.reversed() {
+            let literal = match.output.split(separator: "]").first?.drop(while: { $0 == "[" })
+            let host = literal?.split(separator: "%").first.map(String.init) ?? ""
+            let dots = match.output.reversed().prefix(while: { $0 == "." }).count
+            var address = in6_addr()
+            if inet_pton(AF_INET6, host.trimmingCharacters(in: CharacterSet(charactersIn: ".")), &address) == 1 {
+                output.replaceSubrange(match.range, with: "[已脱敏IP]" + String(repeating: ".", count: dots))
+            }
+        }
+
+        // IPv4 literals, including proxy addresses.
         output = output.replacingOccurrences(
             of: #"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b"#,
-            with: "[已脱敏IP]",
-            options: .regularExpression
-        )
-
-        // 5. Bracketed or multi-colon IPv6 literals.
-        output = output.replacingOccurrences(
-            of: #"\[?[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{0,4}){2,7}\]?"#,
             with: "[已脱敏IP]",
             options: .regularExpression
         )

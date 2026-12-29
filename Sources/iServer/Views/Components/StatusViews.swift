@@ -19,7 +19,7 @@ struct StatusCard: View {
     var secondaryAction: (() -> Void)? = nil
     var onCopyDiagnostic: (() -> Void)? = nil
 
-    @State private var copiedDiagnostic = false
+    @State private var copiedDiagnostic = CopyFeedback()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
@@ -85,24 +85,21 @@ struct StatusCard: View {
             if let onCopyDiagnostic {
                 Button {
                     onCopyDiagnostic()
-                    copiedDiagnostic = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                        copiedDiagnostic = false
-                    }
+                    copiedDiagnostic.show()
                 } label: {
                     HStack(spacing: 4.5) {
-                        Image(systemName: copiedDiagnostic ? "checkmark" : "doc.on.doc")
+                        Image(systemName: copiedDiagnostic.isVisible ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 10.5, weight: .semibold))
-                        Text(copiedDiagnostic ? "已复制脱敏诊断摘要" : "复制诊断摘要")
+                        Text(copiedDiagnostic.isVisible ? "已复制脱敏诊断摘要" : "复制诊断摘要")
                             .font(Theme.ui(11.5, weight: .medium))
                     }
-                    .foregroundStyle(copiedDiagnostic ? Theme.pillSuccessText : Theme.tertiaryText)
+                    .foregroundStyle(copiedDiagnostic.isVisible ? Theme.pillSuccessText : Theme.tertiaryText)
                     .padding(.horizontal, 9)
                     .frame(height: 24)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: copiedDiagnostic)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: copiedDiagnostic.isVisible)
                 .padding(.top, 2)
             }
         }

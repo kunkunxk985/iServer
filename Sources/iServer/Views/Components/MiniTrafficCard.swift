@@ -1,48 +1,36 @@
 import SwiftUI
 
 struct MiniTrafficCard: View {
-    let points: [HistoryPoint]
+    let buckets: [DailyBucket]
     var onOpen: (() -> Void)? = nil
 
-    @State private var sampleCache = TrafficSampleCache()
     @State private var hoveredDay: Date?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var buckets: [DailyBucket] {
-        sampleCache.buckets(for: points, range: .week).compactMap { bucket in
-            guard case .day(let day) = bucket else { return nil }
-            return day
-        }
-    }
-
     private var hoveredBucket: DailyBucket? {
         guard let hoveredDay else { return nil }
-        return buckets.first { Calendar.current.isDate($0.day, inSameDayAs: hoveredDay) }
+        return buckets.first { $0.day == hoveredDay }
     }
 
     private var inboundTotal: Int {
-        buckets.reduce(0) { saturatingAdd($0, $1.inbound) }
+        buckets.reduce(0) { TrafficBytes.add($0, $1.inbound) }
     }
 
     private var outboundTotal: Int {
-        buckets.reduce(0) { saturatingAdd($0, $1.outbound) }
+        buckets.reduce(0) { TrafficBytes.add($0, $1.outbound) }
     }
 
     private var maxValue: Int {
         max(1, buckets.map { max($0.inbound, $0.outbound) }.max() ?? 0)
     }
 
-    private var axisMaximum: Double {
-        Self.compactAxisMaximum(Double(maxValue))
-    }
-
     private var dayTotal: Int {
-        buckets.reduce(0) { saturatingAdd($0, saturatingAdd($1.inbound, $1.outbound)) }
+        buckets.reduce(0) { TrafficBytes.add($0, TrafficBytes.add($1.inbound, $1.outbound)) }
     }
 
     private var peakDay: DailyBucket? {
         buckets.max {
-            saturatingAdd($0.inbound, $0.outbound) < saturatingAdd($1.inbound, $1.outbound)
+            TrafficBytes.add($0.inbound, $0.outbound) < TrafficBytes.add($1.inbound, $1.outbound)
         }
     }
 
@@ -103,7 +91,8 @@ struct MiniTrafficCard: View {
     /// Single-pass read-only `GeometryReader` (zero `@State` mutation during layout,
     /// eliminating any `onGeometryChange` height feedback loop inside `.fixedSize(vertical: true)`).
     private var bars: some View {
-        VStack(spacing: 7) {
+        let axisMaximum = Self.compactAxisMaximum(Double(maxValue))
+        return VStack(spacing: 7) {
             GeometryReader { geo in
                 let plotHeight = max(132, geo.size.height)
                 let barWidth = min(38, max(14, (geo.size.width - 50) / 30))
@@ -128,10 +117,10 @@ struct MiniTrafficCard: View {
                             .offset(y: -plotHeight / 2)
                         HStack(alignment: .bottom, spacing: 5) {
                             ForEach(buckets) { bucket in
-                                let isHovered = hoveredBucket?.id == bucket.id
+                                let isHovered = hoveredDay == bucket.day
                                 HStack(alignment: .bottom, spacing: 3) {
-                                    bar(height: barHeight(bucket.inbound, plotHeight: plotHeight), width: barWidth, color: Theme.chartDownload)
-                                    bar(height: barHeight(bucket.outbound, plotHeight: plotHeight), width: barWidth, color: Theme.chartUpload)
+                                    bar(height: barHeight(bucket.inbound, plotHeight: plotHeight, maximum: axisMaximum), width: barWidth, color: Theme.chartDownload)
+                                    bar(height: barHeight(bucket.outbound, plotHeight: plotHeight, maximum: axisMaximum), width: barWidth, color: Theme.chartUpload)
                                 }
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                                 .padding(.horizontal, 2)
@@ -165,7 +154,7 @@ struct MiniTrafficCard: View {
                 Color.clear
                     .frame(width: 45, height: 1)
                 ForEach(buckets) { bucket in
-                    let active = hoveredBucket?.id == bucket.id || isToday(bucket.day)
+                    let active = hoveredDay == bucket.day || isToday(bucket.day)
                     Text(dayLabel(bucket.day))
                         .font(Theme.ui(11, weight: active ? .semibold : .medium))
                         .foregroundStyle(
@@ -195,12 +184,12 @@ struct MiniTrafficCard: View {
             if let bucket = hoveredBucket {
                 stat(
                     title: "\(dayLabel(bucket.day))合计",
-                    value: TrafficChartData.valueLabel(saturatingAdd(bucket.inbound, bucket.outbound))
+                    value: TrafficChartData.valueLabel(TrafficBytes.add(bucket.inbound, bucket.outbound))
                 )
             } else if let peakDay {
                 stat(
                     title: "峰值日 \(dayLabel(peakDay.day))",
-                    value: TrafficChartData.valueLabel(saturatingAdd(peakDay.inbound, peakDay.outbound))
+                    value: TrafficChartData.valueLabel(TrafficBytes.add(peakDay.inbound, peakDay.outbound))
                 )
             }
             Spacer(minLength: 6)
@@ -230,12 +219,13 @@ struct MiniTrafficCard: View {
             .frame(minWidth: 4, idealWidth: width, maxWidth: width, minHeight: height, maxHeight: height)
     }
 
-    private func barHeight(_ value: Int, plotHeight: CGFloat) -> CGFloat {
-        let ratio = min(1, max(0, Double(value) / axisMaximum))
+    private func barHeight(_ value: Int, plotHeight: CGFloat, maximum: Double) -> CGFloat {
+        let ratio = min(1, max(0, Double(value) / maximum))
         return max(3, CGFloat(ratio) * plotHeight)
     }
 
     private static func compactAxisMaximum(_ bytes: Double) -> Double {
+        guard bytes.isFinite, bytes <= Double(Int.max) else { return 1_048_576 }
         let gib = 1_073_741_824.0
         let mib = 1_048_576.0
         let unit = bytes >= gib ? gib : mib
@@ -255,10 +245,5 @@ struct MiniTrafficCard: View {
     private func dayLabel(_ date: Date) -> String {
         if isToday(date) { return "今日" }
         return DateFormats.string("M/d", date)
-    }
-
-    private func saturatingAdd(_ lhs: Int, _ rhs: Int) -> Int {
-        let (result, overflow) = lhs.addingReportingOverflow(rhs)
-        return overflow ? Int.max : result
     }
 }

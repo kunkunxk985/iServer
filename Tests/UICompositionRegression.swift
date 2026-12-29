@@ -173,6 +173,8 @@ struct UICompositionRegression {
 
         let summary = try source("Sources/iServer/Views/Components/QuotaSummary.swift")
         let detail = try source("Sources/iServer/Views/Pages/ClientDetailSheet.swift")
+        let subscription = try source("Sources/iServer/Views/Pages/ClientSubscriptionView.swift")
+        let editor = try source("Sources/iServer/Views/Pages/ClientLimitsEditor.swift")
         let skeleton = try source("Sources/iServer/Views/DesignSystem/LoadingSkeleton.swift")
         require(
             overview.contains("QuotaSummary()") && vps.contains("QuotaSummary()") &&
@@ -198,7 +200,8 @@ struct UICompositionRegression {
             detail.contains("action.destructive ? .destructive") && detail.contains("askToggle(") &&
             detail.contains("askReset(") && detail.contains("askSave(") &&
             detail.contains(".keyboardShortcut(.cancelAction)") && detail.contains("stepClient(-1)") &&
-            detail.contains("stepClient(1)") && detail.contains("QRCodeView.exportImage"),
+            detail.contains("stepClient(1)") && subscription.contains("QRCodeView.exportImage") &&
+            detail.contains("ClientLimitsEditor(") && editor.contains("model.quotaFieldFocused = focused"),
             "A system detail sheet preserves confirmation, navigation and QR export"
         )
 
@@ -251,12 +254,12 @@ struct UICompositionRegression {
         let miniTraffic = try source("Sources/iServer/Views/Components/MiniTrafficCard.swift")
         let chartData = try source("Sources/iServer/Models/TrafficChartData.swift")
         require(
-            miniTraffic.contains("sampleCache.buckets(for: points, range: .week)") &&
+            miniTraffic.contains("let buckets: [DailyBucket]") && overview.contains("model.recentDays") &&
             trafficChart.contains("sampleCache.buckets(for: points, range: range)") &&
             chartData.contains("TrafficChartData.trimmed(") &&
-            miniTraffic.contains("@State private var sampleCache = TrafficSampleCache()") &&
+            appModel.contains("TrafficChartData.recentDays(from: history)") && summary.contains("model.todayTotalBytes") &&
             trafficChart.contains("@State private var sampleCache = TrafficSampleCache()"),
-            "Mini card and trend chart must share one memoised range derivation"
+            "Mini card must reuse the precomputed week and trend chart must cache its ranges"
         )
         require(
             modelPresentation.contains("var healthTone: PillTone") &&
@@ -334,6 +337,17 @@ struct UICompositionRegression {
             bwhSheet.contains("let didSave = await model.saveSettings(candidate)") &&
             bwhSheet.contains("guard didSave else") && bwhSheet.contains("onSetupComplete()"),
             "First connection saves before entering the overview, with optional 3X-UI in Settings"
+        )
+
+        require(
+            xuiSheet.contains("verify(model.settings, saveOnSuccess: false)") &&
+            xuiSheet.contains("try await XUIClient.verifyConnection(candidate)") &&
+            xuiSheet.contains("if saveOnSuccess {") && xuiSheet.contains("verificationTask?.cancel()") &&
+            xuiSheet.contains("restoreFields()") && xuiSheet.contains("try Task.checkCancellation()") &&
+            clients.contains("ServiceFailureBanner(") &&
+            subscription.contains("model.inspectedLinkFormat = format") &&
+            appModel.contains("copyClientSubscription(client, format: inspectedLinkFormat, to: pasteboard)"),
+            "reconnect must use saved credentials, stale rows stay visible and copying respects the selected format"
         )
 
         print("PASS native UI composition and integration contracts")

@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import WebKit
+import Vision
 
 /// Stand-in for the startup view only. See scripts/test-window.sh.
 struct AppRootView: View {
@@ -81,10 +82,10 @@ struct AppRootView: View {
         }
         for (key, code, tab): (String, UInt16, ContentView.Tab) in
             [("2", 19, .vps), ("3", 20, .clients), (",", 43, .settings), ("1", 18, .overview)] {
-            shortcut(key, code, in: window)
+            await shortcut(key, code, in: window)
             await waitFor(tab.title) { window.title == tab.title }
         }
-        shortcut("f", 3, in: window)
+        await shortcut("f", 3, in: window)
         await waitFor("toolbar search focus") { model.searchFieldFocused }
         func rowCount() -> Int? {
             controls(NSTableView.self, in: window).first { $0.tableColumns.count == 6 }?.numberOfRows
@@ -98,6 +99,17 @@ struct AppRootView: View {
         guard let top = filterTop(),
               let firstTable = controls(NSTableView.self, in: window).first(where: { $0.tableColumns.count == 6 }),
               !firstTable.usesAlternatingRowBackgroundColors else { fail("Unexpected client table appearance") }
+        model.overview.xui?.error = "模拟连接中断"
+        await waitFor("a stale-data banner above the original table") {
+            guard let staleTop = filterTop() else { return false }
+            return staleTop < top - 10 && rowCount() == 2 && firstTable.window === window
+        }
+        model.overview.xui?.error = nil
+        await waitFor("banner removed without replacing the table") {
+            guard let restoredTop = filterTop() else { return false }
+            return abs(restoredTop - top) < 1 && firstTable.window === window
+        }
+        print("PASS stale client data stays visible through a connection error")
         model.clientListFilter = ClientFilter.off.rawValue
         await waitFor("empty filter keeps columns") { rowCount() == 0 }
         try? await Task.sleep(for: .milliseconds(250))
@@ -117,13 +129,13 @@ struct AppRootView: View {
         }
         model.clientListFilter = ClientFilter.warn.rawValue
         await waitFor("empty intersection") { rowCount() == 0 && model.clientListQuery == "tablet" }
-        shortcut("3", 20, in: window)
+        await shortcut("3", 20, in: window)
         await waitFor("all clients shortcut resets the search and filter") {
             rowCount() == 2 && !model.clientList.isFiltered
         }
         model.clientListQuery = "tablet"
         await waitFor("filtered before quick switch") { rowCount() == 1 }
-        shortcut("k", 40, in: window)
+        await shortcut("k", 40, in: window)
         await waitFor("quick switch search field") { model.quickSwitcherFocused }
         guard let popover = NSApp.keyWindow, let editor = popover.firstResponder as? NSTextView else {
             fail("Missing quick switch field editor")
@@ -135,9 +147,9 @@ struct AppRootView: View {
             !model.showQuickSwitcher && model.inspectedClientID == nil && model.clientList.filter == .online &&
                 model.clientListQuery.isEmpty && rowCount() == 1 && window.isKeyWindow
         }
-        shortcut("3", 20, in: window)
+        await shortcut("3", 20, in: window)
         await waitFor("restored list after quick switch") { rowCount() == 2 }
-        shortcut("k", 40, in: window)
+        await shortcut("k", 40, in: window)
         await waitFor("quick switch command list") { model.quickSwitcherFocused }
         guard let commands = NSApp.keyWindow, let field = commands.firstResponder as? NSTextView else {
             fail("Missing command field editor")
@@ -150,15 +162,15 @@ struct AppRootView: View {
         await waitFor("quick switch wraps to the last filter") {
             !model.showQuickSwitcher && model.clientList.filter == .off && rowCount() == 0 && window.isKeyWindow
         }
-        shortcut("3", 20, in: window)
+        await shortcut("3", 20, in: window)
         await waitFor("restored list after keyboard filtering") { rowCount() == 2 }
         print("PASS search result focus, Escape, explicit navigation and quick switch filter commands")
-        shortcut("k", 40, in: window)
+        await shortcut("k", 40, in: window)
         await waitFor("quick switcher") { model.showQuickSwitcher && model.quickSwitcherFocused }
         press("\u{1b}", code: 53, in: NSApp.keyWindow ?? window)
         await waitFor("closed switcher") { !model.quickSwitcherFocused && window.isKeyWindow }
         for expanded in [false, true] {
-            shortcut("s", 1, in: window, modifiers: [.command, .control])
+            await shortcut("s", 1, in: window, modifiers: [.command, .control])
             await waitFor("sidebar expanded = \(expanded)") {
                 defaults.bool(forKey: "BandwagonSidebarExpanded") == expanded
             }
@@ -174,13 +186,43 @@ struct AppRootView: View {
             window.attachedSheet?.isKeyWindow == true && model.inspectedClientID == mac.id
         }
         if let sheet = window.attachedSheet {
+            guard AppUpdateCenter.shared.interactionInProgress else {
+                fail("The automatic updater did not notice the open client sheet")
+            }
             press("\u{1b}", code: 53, in: sheet)
         }
         await waitFor("dismissed client sheet via Escape") {
             window.attachedSheet == nil && model.inspectedClientID == nil
         }
+        await waitFor("automatic updates allowed after sheet dismissal") {
+            !AppUpdateCenter.shared.interactionInProgress
+        }
+        print("PASS automatic updates pause while a sheet is visible")
+        await checkCopyFeedback()
         print("PASS native controls, appearance, menu shortcuts, search, table, sidebar and client sheet")
         exit(0)
+    }
+
+    private func checkCopyFeedback() async {
+        let feedback = CopyFeedback()
+        feedback.show(for: .milliseconds(50))
+        feedback.show(for: .seconds(3))
+        try? await Task.sleep(for: .milliseconds(120))
+        guard feedback.isVisible else { fail("An earlier copy reset the new feedback") }
+        feedback.clear()
+        guard !feedback.isVisible else { fail("Feedback did not clear") }
+
+        let value = "https://example.invalid/sub/only-a-fixture"
+        guard let image = QRCodeView.exportImage(for: value),
+              let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              cg.width == 480, cg.height == 480 else { fail("Wrong QR export dimensions") }
+        let request = VNDetectBarcodesRequest()
+        request.symbologies = [.qr]
+        do {
+            try VNImageRequestHandler(cgImage: cg).perform([request])
+        } catch { fail("Cannot inspect QR image: \(error)") }
+        guard request.results?.first?.payloadStringValue == value else { fail("Exported QR did not round trip") }
+        print("PASS copy feedback and 480 × 480 QR code decoded by Vision")
     }
 
     private func checkTableResizing(_ table: NSTableView, in window: NSWindow) async {
@@ -330,7 +372,12 @@ struct AppRootView: View {
     }
 
     private func shortcut(_ key: String, _ code: UInt16, in window: NSWindow,
-                          modifiers: NSEvent.ModifierFlags = .command) {
+                          modifiers: NSEvent.ModifierFlags = .command) async {
+        if !window.isKeyWindow || !NSApp.isActive {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            await waitFor("a key window before ⌘\(key)") { window.isKeyWindow && NSApp.isActive }
+        }
         // SwiftUI refreshes commands lazily on menu open. Deliver only to the test app.
         guard let menu = NSApp.mainMenu?.items.compactMap(\.submenu).first(where: { submenu in
             submenu.items.contains { $0.keyEquivalent == key && $0.keyEquivalentModifierMask == modifiers }
@@ -351,8 +398,8 @@ struct AppRootView: View {
             try? await Task.sleep(for: .milliseconds(50))
             if predicate() { return }
             // A shell-launched test can lose activation when a sheet changes.
-            // Request it once, leaving all key-window assertions intact.
-            if attempt == 10, !NSApp.isActive,
+            // Always verify activation before sending the next shortcut.
+            if [10, 40].contains(attempt), !NSApp.isActive,
                let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain && !$0.isSheet }) {
                 NSApp.activate(ignoringOtherApps: true)
                 var target = window

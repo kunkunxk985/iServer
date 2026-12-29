@@ -14,4 +14,4 @@
 
 ## 视觉语言
 
-硬编码颜色（`Color(` 字面量、0x 色值）由 `scripts/lint-no-hardcoded-colors.sh` 拦截，`Color.white` 仅允许在详情页二维码处。
+颜色常量统一放在 `Views/DesignSystem/Theme.swift`。脚本 `scripts/lint-no-hardcoded-colors.sh` 检查视图里的 `Color(`、十六进制色值和 `.white`，二维码底色和徽标前景色也使用主题常量。

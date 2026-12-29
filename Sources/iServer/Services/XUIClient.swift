@@ -2,11 +2,25 @@ import Foundation
 
 enum XUIClient {
     static func fetch(_ settings: AppSettings) async throws -> XUIOverview {
-        let out = try await withConnection(settings, retryOnAuthFailure: true) { base, session, csrf in
+        let out = try await withConnection(settings) { base, session, csrf in
             try await overview(base: base, settings: settings, session: session, csrf: csrf)
         }
         ConnectionDiagnostics.clear(for: "3X-UI")
         return out
+    }
+
+    /// A connection test must perform a real login, not borrow a session
+    /// from the current account or retain an unsaved draft in the cache.
+    static func verifyConnection(_ settings: AppSettings) async throws {
+        try await withConnection(settings, useCache: false) { base, session, csrf in
+            _ = try await inboundsList(base: base, settings: settings, session: session, csrf: csrf)
+        }
+        try Task.checkCancellation()
+        ConnectionDiagnostics.clear(for: "3X-UI")
+    }
+
+    static func forgetSession() async {
+        await sessionCache.clear()
     }
 
     // MARK: - Writes
@@ -60,7 +74,7 @@ enum XUIClient {
     }
 
     static func subscriptionBases(_ settings: AppSettings) async throws -> SubscriptionBases {
-        try await withConnection(settings, retryOnAuthFailure: true) { base, session, csrf in
+        try await withConnection(settings) { base, session, csrf in
             let raw = try await request(
                 "POST", base: base, path: "/panel/api/setting/defaultSettings",
                 settings: settings, session: session, csrf: csrf
@@ -125,12 +139,20 @@ enum XUIClient {
         return base
     }
 
+    // Readers can have multiple requests in flight. Retiring a cache entry
+    // must let its last user finish the whole operation, including a follow-up POST.
+    private final class SessionOwner: Sendable {
+        let session = XUIClient.makeSession()
+        deinit { session.finishTasksAndInvalidate() }
+    }
+
     private actor SessionCache {
         struct Entry {
             let base: String
             let username: String
             let password: String
-            let session: URLSession
+            let owner: SessionOwner
+            var session: URLSession { owner.session }
             let csrf: String?
             var onlineRoute: (method: String, path: String)?
         }
@@ -144,21 +166,21 @@ enum XUIClient {
             return entry
         }
 
+        func clear() {
+            entry = nil
+        }
+
         func store(_ newEntry: Entry) {
-            if let old = entry, old.session !== newEntry.session {
-                old.session.invalidateAndCancel()
-            }
             entry = newEntry
         }
 
-        func rememberOnlineRoute(base: String, method: String, path: String) {
-            guard entry?.base == base else { return }
+        func rememberOnlineRoute(session: URLSession, method: String, path: String) {
+            guard entry?.session === session else { return }
             entry?.onlineRoute = (method, path)
         }
 
-        func invalidate(base: String) {
-            guard entry?.base == base else { return }
-            entry?.session.invalidateAndCancel()
+        func invalidate(session: URLSession) {
+            guard entry?.session === session else { return }
             entry = nil
         }
     }
@@ -167,7 +189,7 @@ enum XUIClient {
 
     private static func withConnection<T>(
         _ settings: AppSettings,
-        retryOnAuthFailure: Bool = false,
+        useCache: Bool = true,
         _ body: (String, URLSession, String?) async throws -> T
     ) async throws -> T {
         let base: String
@@ -188,26 +210,33 @@ enum XUIClient {
             defer { session.invalidateAndCancel() }
             return try await body(base, session, nil)
         }
-        if settings.xuiTwoFactor.isEmpty,
+        if useCache, settings.xuiTwoFactor.isEmpty,
            let cached = await sessionCache.cached(base: base, settings: settings) {
+            defer { withExtendedLifetime(cached.owner) {} }
             do {
                 return try await body(base, cached.session, cached.csrf)
             } catch {
                 guard isAuthFailure(error) else { throw error }
-                await sessionCache.invalidate(base: base)
-                guard retryOnAuthFailure else { throw error }
+                // Retry only an explicitly rejected cached session, once.
+                // A timeout or a business error must never replay a write.
+                await sessionCache.invalidate(session: cached.session)
+                try Task.checkCancellation()
             }
         }
-        let session = makeSession()
+        let owner = SessionOwner()
+        defer { withExtendedLifetime(owner) {} }
+        let session = owner.session
         var csrf = try await login(base: base, settings: settings, session: session)
         if let fresh = await freshCSRFToken(base: base, settings: settings, session: session, fallback: csrf) {
             csrf = fresh
         }
+        try Task.checkCancellation()
+        if !useCache { return try await body(base, session, csrf) }
         await sessionCache.store(SessionCache.Entry(
             base: base,
             username: settings.xuiUsername,
             password: settings.xuiPassword,
-            session: session,
+            owner: owner,
             csrf: csrf,
             onlineRoute: nil
         ))
@@ -215,7 +244,7 @@ enum XUIClient {
             return try await body(base, session, csrf)
         } catch {
             if isAuthFailure(error) {
-                await sessionCache.invalidate(base: base)
+                await sessionCache.invalidate(session: session)
             }
             throw error
         }
@@ -254,9 +283,8 @@ enum XUIClient {
             let now = Date().timeIntervalSince1970 * 1000
             for index in clients.indices {
                 guard clients[index].online != true,
-                      var last = clients[index].lastOnline.map(Double.init),
-                      last > 0 else { continue }
-                if last < 100_000_000_000 { last *= 1000 }
+                      let timestamp = UnixTimestamp.panelMilliseconds(clients[index].lastOnline) else { continue }
+                let last = Double(timestamp)
                 if last <= now, now - last < onlineGraceMillis {
                     clients[index].online = true
                 }
@@ -278,18 +306,18 @@ enum XUIClient {
         config.httpCookieAcceptPolicy = .always
         config.httpShouldSetCookies = true
         config.timeoutIntervalForRequest = 20
-        return URLSession(configuration: config)
+        return URLSession(configuration: config, delegate: ServiceRedirectPolicy.shared, delegateQueue: nil)
     }
 
-    private static func headers(_ settings: AppSettings) -> [String: String] {
+    private static func headers(_ settings: AppSettings, base: String) -> [String: String] {
         var headers = [
             "Accept": "application/json",
             "X-Requested-With": "XMLHttpRequest"
         ]
-        if var origin = URLComponents(string: settings.xuiBaseUrl) {
+        if var origin = URLComponents(string: base) {
             origin.path = ""; origin.query = nil; origin.fragment = nil
             headers["Origin"] = origin.string
-            headers["Referer"] = settings.xuiBaseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/"
+            headers["Referer"] = base + "/"
         }
         if !settings.xuiApiToken.isEmpty {
             headers["Authorization"] = "Bearer \(settings.xuiApiToken)"
@@ -315,8 +343,13 @@ enum XUIClient {
             let status = (response as? HTTPURLResponse)?.statusCode
             if status != 404 && status != 405 {
                 try checkHTTP(response, stage: "3X-UI CSRF 令牌获取", route: "/csrf-token")
-                let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-                token = obj?["obj"] as? String
+                guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let value = obj["obj"] as? String, !value.isEmpty else {
+                    _ = ConnectionDiagnostics.record(service: "3X-UI", stage: "3X-UI CSRF 令牌解析",
+                        route: "/csrf-token", httpCode: status, error: XUIError.invalidResponse)
+                    throw XUIError.invalidResponse
+                }
+                token = value
             }
         }
         let payload = ["username": settings.xuiUsername, "password": settings.xuiPassword,
@@ -327,8 +360,8 @@ enum XUIClient {
             request.httpMethod = "POST"
             request.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
             request.setValue(token, forHTTPHeaderField: "X-CSRF-Token")
-            for (k, v) in headers(settings) { request.setValue(v, forHTTPHeaderField: k) }
-            request.httpBody = formBody(payload)
+            for (k, v) in headers(settings, base: base) { request.setValue(v, forHTTPHeaderField: k) }
+            request.httpBody = FormEncoding.body(payload)
             let data: Data
             let response: URLResponse
             do {
@@ -340,7 +373,7 @@ enum XUIClient {
             if let http = response as? HTTPURLResponse, [404, 405].contains(http.statusCode) { continue }
             let httpCode = (response as? HTTPURLResponse)?.statusCode ?? 200
             try checkHTTP(response, stage: "3X-UI 登录请求", route: path)
-            guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], obj["success"] != nil else {
                 _ = ConnectionDiagnostics.record(service: "3X-UI", stage: "3X-UI 登录响应解析", route: path, httpCode: httpCode, error: XUIError.invalidResponse)
                 throw XUIError.invalidResponse
             }
@@ -367,17 +400,6 @@ enum XUIClient {
             return String(attribute[attribute.index(after: quote)..<attribute.index(before: attribute.endIndex)])
         }
         return nil
-    }
-
-    private static func formBody(_ values: [String: String]) -> Data? {
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-        let body = values.keys.sorted().map { key in
-            let value = values[key] ?? ""
-            let encodedKey = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key
-            let encodedValue = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
-            return "\(encodedKey)=\(encodedValue)"
-        }.joined(separator: "&")
-        return body.data(using: .utf8)
     }
 
     private static func checkHTTP(_ response: URLResponse, stage: String, route: String, recordFailure: Bool = true) throws {
@@ -410,7 +432,7 @@ enum XUIClient {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue(csrf, forHTTPHeaderField: "X-CSRF-Token")
-        for (k, v) in headers(settings) { request.setValue(v, forHTTPHeaderField: k) }
+        for (k, v) in headers(settings, base: base) { request.setValue(v, forHTTPHeaderField: k) }
         if let json {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
@@ -502,7 +524,7 @@ enum XUIClient {
             }
         }
         guard let determined else { return nil }
-        await sessionCache.rememberOnlineRoute(base: base, method: determined.method, path: determined.path)
+        await sessionCache.rememberOnlineRoute(session: session, method: determined.method, path: determined.path)
         return determined.emails
     }
 
@@ -529,9 +551,8 @@ enum XUIClient {
                 let down = JSONValue.int(stat["down"])
                 var total = JSONValue.int(stat["total"])
                 if total == 0 { total = JSONValue.int(info["totalGB"]) }
-                let used = up + down
-                var expiry = JSONValue.int(stat["expiryTime"] ?? info["expiryTime"])
-                if expiry > 0, expiry < 100_000_000_000 { expiry *= 1000 }
+                let used = TrafficBytes.add(up, down)
+                let expiry = JSONValue.int(stat["expiryTime"] ?? info["expiryTime"])
                 clients.append(
                     Client(
                         email: email,
@@ -543,7 +564,7 @@ enum XUIClient {
                         down: down,
                         total: total,
                         percent: total > 0 ? Double(used) * 100 / Double(total) : nil,
-                        expiryTime: expiry,
+                        expiryTime: expiry > 0 ? UnixTimestamp.panelMilliseconds(expiry) : expiry,
                         lastOnline: JSONValue.int(stat["lastOnline"]),
                         online: online.contains(email),
                         enable: JSONValue.bool(stat["enable"] ?? info["enable"], default: true),

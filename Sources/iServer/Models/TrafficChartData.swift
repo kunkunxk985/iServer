@@ -103,12 +103,20 @@ final class TrafficSampleCache {
     private var cachedPoints: [HistoryPoint]?
     private var cachedSamples: [TrafficSample] = []
     private var cachedBuckets: [TrafficRange: [TrafficBucket]] = [:]
+    private var cachedAxes: [TrafficRange: [Date]] = [:]
+    private var cachedSummaries: [TrafficRange: TrafficSummary] = [:]
+    private var timeZone = TimeZone.current
 
     func samples(from points: [HistoryPoint]) -> [TrafficSample] {
-        if let cachedPoints, cachedPoints == points { return cachedSamples }
+        // Native Array equality already fast-paths shared storage.
+        let zone = TimeZone.current
+        if timeZone == zone, let cachedPoints, cachedPoints == points { return cachedSamples }
+        timeZone = zone
         cachedSamples = TrafficChartData.samples(from: points)
         cachedPoints = points
         cachedBuckets = [:]
+        cachedAxes = [:]
+        cachedSummaries = [:]
         return cachedSamples
     }
 
@@ -135,7 +143,20 @@ final class TrafficSampleCache {
     }
 
     func axisDates(for points: [HistoryPoint], range: TrafficRange) -> [Date] {
-        TrafficChartData.axisDates(for: visible(points, range: range), range: range)
+        _ = samples(from: points)
+        if let ticks = cachedAxes[range] { return ticks }
+        let visible = TrafficChartData.visible(cachedSamples, range: range)
+        let ticks = TrafficChartData.axisDates(for: visible, range: range)
+        cachedAxes[range] = ticks
+        return ticks
+    }
+
+    func summary(for points: [HistoryPoint], range: TrafficRange) -> TrafficSummary {
+        let values = buckets(for: points, range: range)
+        if let summary = cachedSummaries[range] { return summary }
+        let summary = TrafficChartData.summary(for: values)
+        cachedSummaries[range] = summary
+        return summary
     }
 }
 
@@ -153,21 +174,21 @@ struct TrafficSummary: Equatable {
 }
 
 enum TrafficChartData {
-    /// Today's combined (download + upload) total from the raw history
-    /// points, or nil when the newest sample is not from today. Uses the
-    /// same daily bucketing the mini card draws, so the hero's 今日 can
-    /// never disagree with the chart's.
-    static func todayTotal(from points: [HistoryPoint], calendar: Calendar = .current) -> Int? {
-        let buckets = dailyBuckets(from: samples(from: points), calendar: calendar)
-        guard let last = buckets.last, calendar.isDateInToday(last.day) else { return nil }
-        return saturatingAdd(last.inbound, last.outbound)
+    /// The same seven days feed the forecast, summary and menu bar.
+    static func recentDays(from points: [HistoryPoint], calendar: Calendar = .current) -> [DailyBucket] {
+        let recent = visible(samples(from: points), range: .week)
+        return trimmed(dailyBuckets(from: recent, calendar: calendar), for: .week)
+    }
+
+    static func todayTotal(from days: [DailyBucket], calendar: Calendar = .current) -> Int? {
+        guard let last = days.last, calendar.isDateInToday(last.day) else { return nil }
+        return TrafficBytes.add(last.inbound, last.outbound)
     }
 
     static func samples(from points: [HistoryPoint]) -> [TrafficSample] {
         var byTimestamp: [Int: TrafficSample] = [:]
         for point in points {
-            guard let rawTimestamp = point.t, rawTimestamp > 0 else { continue }
-            let timestamp = rawTimestamp > 1_000_000_000_000 ? rawTimestamp / 1000 : rawTimestamp
+            guard let timestamp = UnixTimestamp.seconds(point.t) else { continue }
             byTimestamp[timestamp] = TrafficSample(
                 timestamp: timestamp,
                 inbound: max(0, point.inbound ?? 0),
@@ -196,89 +217,48 @@ enum TrafficChartData {
         }
     }
 
-    static func dailyBuckets(from samples: [TrafficSample], calendar: Calendar = .current) -> [DailyBucket] {
-        guard let first = samples.first, let last = samples.last else { return [] }
-        var calendar = calendar
-        calendar.locale = Locale(identifier: "zh_CN")
-
-        var buckets: [Date: DailyBucket] = [:]
-        var current = calendar.startOfDay(for: first.date)
-        let endDay = calendar.startOfDay(for: last.date)
-
-        while current <= endDay {
-            buckets[current] = DailyBucket(day: current, inbound: 0, outbound: 0)
-            guard let next = calendar.date(byAdding: .day, value: 1, to: current), next > current else { break }
-            current = next
-        }
-
+    /// Fill normal gaps, but keep real measurements in a sparse series if
+    /// outlying dates would otherwise create thousands of blank entries.
+    private static func aggregate(
+        _ samples: [TrafficSample], by component: Calendar.Component, calendar: Calendar
+    ) -> [(date: Date, inbound: Int, outbound: Int)] {
+        var sums: [Date: (inbound: Int, outbound: Int)] = [:]
         for sample in samples {
-            let day = calendar.startOfDay(for: sample.date)
-            if var bucket = buckets[day] {
-                bucket.inbound = saturatingAdd(bucket.inbound, sample.inbound)
-                bucket.outbound = saturatingAdd(bucket.outbound, sample.outbound)
-                buckets[day] = bucket
+            guard let interval = calendar.dateInterval(of: component, for: sample.date) else { continue }
+            let current = sums[interval.start] ?? (0, 0)
+            sums[interval.start] = (TrafficBytes.add(current.0, sample.inbound),
+                                    TrafficBytes.add(current.1, sample.outbound))
+        }
+        guard var cursor = sums.keys.min(), let end = sums.keys.max() else { return [] }
+        let maxBuckets = 2_048
+        if let span = calendar.dateComponents([component], from: cursor, to: end).value(for: component),
+           span < maxBuckets {
+            for _ in 0..<maxBuckets {
+                if cursor >= end { break }
+                if sums[cursor] == nil { sums[cursor] = (0, 0) }
+                guard let next = calendar.date(byAdding: component, value: 1, to: cursor), next > cursor else { break }
+                cursor = next
             }
         }
+        return sums.sorted { $0.key < $1.key }.map { ($0.key, $0.value.inbound, $0.value.outbound) }
+    }
 
-        return buckets.values.sorted { $0.day < $1.day }
+    static func dailyBuckets(from samples: [TrafficSample], calendar: Calendar = .current) -> [DailyBucket] {
+        aggregate(samples, by: .day, calendar: calendar).map {
+            DailyBucket(day: $0.date, inbound: $0.inbound, outbound: $0.outbound)
+        }
     }
 
     static func hourlyBuckets(from samples: [TrafficSample], calendar: Calendar = .current) -> [HourlyBucket] {
-        guard let first = samples.first, let last = samples.last else { return [] }
-        var calendar = calendar
-        calendar.locale = Locale(identifier: "zh_CN")
-
-        var buckets: [Date: HourlyBucket] = [:]
-        guard var current = calendar.dateInterval(of: .hour, for: first.date)?.start,
-              let endHour = calendar.dateInterval(of: .hour, for: last.date)?.start else {
-            return []
+        aggregate(samples, by: .hour, calendar: calendar).map {
+            HourlyBucket(hourStart: $0.date, inbound: $0.inbound, outbound: $0.outbound)
         }
-
-        while current <= endHour {
-            buckets[current] = HourlyBucket(hourStart: current, inbound: 0, outbound: 0)
-            guard let next = calendar.date(byAdding: .hour, value: 1, to: current), next > current else { break }
-            current = next
-        }
-
-        for sample in samples {
-            guard let hour = calendar.dateInterval(of: .hour, for: sample.date)?.start,
-                  var bucket = buckets[hour] else { continue }
-            bucket.inbound = saturatingAdd(bucket.inbound, sample.inbound)
-            bucket.outbound = saturatingAdd(bucket.outbound, sample.outbound)
-            buckets[hour] = bucket
-        }
-
-        return buckets.values.sorted { $0.hourStart < $1.hourStart }
     }
 
     static func monthlyBuckets(from samples: [TrafficSample], calendar: Calendar = .current) -> [MonthlyBucket] {
-        guard let first = samples.first, let last = samples.last else { return [] }
-        var calendar = calendar
-        calendar.locale = Locale(identifier: "zh_CN")
-
-        var buckets: [DateComponents: MonthlyBucket] = [:]
-        let current = calendar.startOfDay(for: first.date)
-        let endDay = calendar.startOfDay(for: last.date)
-        let currentYearMonth = calendar.dateComponents([.year, .month], from: current)
-        guard var month = calendar.date(from: currentYearMonth) else { return [] }
-
-        while month <= endDay {
-            let components = calendar.dateComponents([.year, .month], from: month)
-            buckets[components] = MonthlyBucket(month: month, inbound: 0, outbound: 0)
-            guard let next = calendar.date(byAdding: .month, value: 1, to: month), next > month else { break }
-            month = next
+        aggregate(samples, by: .month, calendar: calendar).map {
+            MonthlyBucket(month: $0.date, inbound: $0.inbound, outbound: $0.outbound)
         }
-
-        for sample in samples {
-            let components = calendar.dateComponents([.year, .month], from: sample.date)
-            if var bucket = buckets[components] {
-                bucket.inbound = saturatingAdd(bucket.inbound, sample.inbound)
-                bucket.outbound = saturatingAdd(bucket.outbound, sample.outbound)
-                buckets[components] = bucket
-            }
-        }
-
-        return buckets.values.sorted { $0.month < $1.month }
     }
 
     static func nearest(to date: Date, in samples: [TrafficSample]) -> TrafficSample? {
@@ -316,10 +296,10 @@ enum TrafficChartData {
         var peak = 0
         var combinedPeak = 0
         for bucket in buckets {
-            inboundTotal = saturatingAdd(inboundTotal, bucket.inbound)
-            outboundTotal = saturatingAdd(outboundTotal, bucket.outbound)
+            inboundTotal = TrafficBytes.add(inboundTotal, bucket.inbound)
+            outboundTotal = TrafficBytes.add(outboundTotal, bucket.outbound)
             peak = max(peak, max(bucket.inbound, bucket.outbound))
-            combinedPeak = max(combinedPeak, saturatingAdd(bucket.inbound, bucket.outbound))
+            combinedPeak = max(combinedPeak, TrafficBytes.add(bucket.inbound, bucket.outbound))
         }
         return TrafficSummary(
             inboundTotal: inboundTotal,
@@ -341,11 +321,21 @@ enum TrafficChartData {
         let end = last.date
         guard start < end else { return [start] }
 
+        // Malformed input must not allocate one axis mark per hour / month indefinitely.
+        let maxTicks = 512
+        let longestStep: TimeInterval = switch range {
+        case .day: 4 * 3600
+        case .week: 25 * 3600
+        case .month: 8 * 86_400
+        case .all: 32 * 86_400
+        }
+        if end.timeIntervalSince(start) >= Double(maxTicks - 1) * longestStep { return [start, end] }
         var ticks: [Date] = []
 
         func appendSequence(from firstTick: Date, component: Calendar.Component, step: Int) {
             var tick = firstTick
-            while tick <= end {
+            for _ in 0..<maxTicks {
+                if tick > end { break }
                 if tick >= start { ticks.append(tick) }
                 guard let next = calendar.date(byAdding: component, value: step, to: tick), next > tick else { break }
                 tick = next
@@ -386,7 +376,8 @@ enum TrafficChartData {
             let span = end.timeIntervalSince(start)
             let startComponents = calendar.dateComponents([.year, .month], from: start)
             guard var month = calendar.date(from: startComponents) else { return [start, end] }
-            while month <= end {
+            for _ in 0..<maxTicks {
+                if month > end { break }
                 let days = span <= 180 * 86_400 ? [1, 15] : [1]
                 let monthComponents = calendar.dateComponents([.year, .month], from: month)
                 for day in days {
@@ -401,7 +392,7 @@ enum TrafficChartData {
             }
         }
 
-        if ticks.isEmpty { return [start, end] }
+        if ticks.isEmpty || ticks.count >= maxTicks { return [start, end] }
         if ticks.count == 1 {
             return ticks[0] == start ? [ticks[0], end] : [start, ticks[0]]
         }
@@ -410,13 +401,13 @@ enum TrafficChartData {
 
     static func summary(for samples: [TrafficSample]) -> TrafficSummary {
         let inboundTotal = samples.reduce(into: 0) { total, sample in
-            total = saturatingAdd(total, sample.inbound)
+            total = TrafficBytes.add(total, sample.inbound)
         }
         let outboundTotal = samples.reduce(into: 0) { total, sample in
-            total = saturatingAdd(total, sample.outbound)
+            total = TrafficBytes.add(total, sample.outbound)
         }
         let peak = samples.map(\.peak).max() ?? 0
-        let combinedPeak = samples.map { saturatingAdd($0.inbound, $0.outbound) }.max() ?? 0
+        let combinedPeak = samples.map { TrafficBytes.add($0.inbound, $0.outbound) }.max() ?? 0
         return TrafficSummary(
             inboundTotal: inboundTotal,
             outboundTotal: outboundTotal,
@@ -427,13 +418,13 @@ enum TrafficChartData {
 
     static func summary(for buckets: [HourlyBucket]) -> TrafficSummary {
         let inboundTotal = buckets.reduce(into: 0) { total, bucket in
-            total = saturatingAdd(total, bucket.inbound)
+            total = TrafficBytes.add(total, bucket.inbound)
         }
         let outboundTotal = buckets.reduce(into: 0) { total, bucket in
-            total = saturatingAdd(total, bucket.outbound)
+            total = TrafficBytes.add(total, bucket.outbound)
         }
         let peak = buckets.map { max($0.inbound, $0.outbound) }.max() ?? 0
-        let combinedPeak = buckets.map { saturatingAdd($0.inbound, $0.outbound) }.max() ?? 0
+        let combinedPeak = buckets.map { TrafficBytes.add($0.inbound, $0.outbound) }.max() ?? 0
         return TrafficSummary(
             inboundTotal: inboundTotal,
             outboundTotal: outboundTotal,
@@ -459,6 +450,7 @@ enum TrafficChartData {
     /// as noise rather than a scale (seen 2026-12-16). Bars scale to
     /// the rounded maximum, so heights stay honest against the labels.
     static func niceAxisMaximum(_ bytes: Double) -> Double {
+        guard bytes.isFinite else { return 1_048_576 }
         let gib = 1_073_741_824.0
         let mib = 1_048_576.0
         let unit = bytes >= gib ? gib : mib
@@ -466,9 +458,9 @@ enum TrafficChartData {
         var step = 1.0
         while step * 10 <= value { step *= 10 }
         for multiplier in [1.0, 2.0, 5.0, 10.0] where value <= step * multiplier {
-            return step * multiplier * unit
+            return min(Double.greatestFiniteMagnitude, step * multiplier * unit)
         }
-        return step * 10 * unit
+        return min(Double.greatestFiniteMagnitude, step * 10 * unit)
     }
 
     static func axisLabel(_ bytes: Double) -> String {
@@ -480,10 +472,5 @@ enum TrafficChartData {
         if value >= mib { return String(format: value >= 10 * mib ? "%.0f MB" : "%.1f MB", value / mib) }
         if value >= kib { return String(format: "%.0f KB", value / kib) }
         return value == 0 ? "0" : "\(Int(value)) B"
-    }
-
-    private static func saturatingAdd(_ lhs: Int, _ rhs: Int) -> Int {
-        let (result, overflow) = lhs.addingReportingOverflow(rhs)
-        return overflow ? Int.max : result
     }
 }

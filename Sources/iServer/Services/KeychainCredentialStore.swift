@@ -38,7 +38,7 @@ enum KeychainCredentialStore {
     }
 
     private static func sha256Digest(of url: URL) -> String? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard let data = try? PrivateFile.read(url, mode: 0o700) else { return nil }
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -48,16 +48,8 @@ enum KeychainCredentialStore {
 
     @discardableResult
     private static func installHelper(data helperData: Data) -> Bool {
-        let fm = FileManager.default
-        let dir = helperURL.deletingLastPathComponent()
         do {
-            try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let tempURL = dir.appendingPathComponent(".BandwagonCredentialBridge.new.\(UUID().uuidString)")
-            try helperData.write(to: tempURL, options: .atomic)
-            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tempURL.path)
-            _ = try? fm.removeItem(at: helperURL)
-            try fm.moveItem(at: tempURL, to: helperURL)
-            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helperURL.path)
+            try PrivateFile.write(helperData, to: helperURL, mode: 0o700)
             return true
         } catch {
             return false
@@ -123,12 +115,13 @@ enum KeychainCredentialStore {
         UserDefaults.standard.set(true, forKey: migrationFlag)
         guard let migrated = CredentialBridgeClient.perform(
             "migrate", at: helperURL, expectedSHA256: helperSHA256, timeoutSeconds: 180
-        ), migrated.status == "ok", let data = migrated.credentials,
+        ) else {
+            return LoadResult(warning: "未能从旧钥匙串条目迁移凭据。")
+        }
+        if migrated.status == "missing" { return LoadResult() }
+        guard migrated.status == "ok", let data = migrated.credentials,
               let credentials = try? JSONDecoder().decode(StoredCredentials.self, from: data) else {
-            let warning = UserDefaults.standard.bool(forKey: migrationFlag)
-                ? "未能从旧钥匙串条目迁移凭据。"
-                : nil
-            return LoadResult(warning: warning)
+            return LoadResult(warning: "未能从旧钥匙串条目迁移凭据。")
         }
         return LoadResult(credentials: credentials)
     }
@@ -139,8 +132,7 @@ enum KeychainCredentialStore {
               let data = try? JSONEncoder().encode(StoredCredentials(settings: settings)) else {
             return false
         }
-        ensureHelperInstalled()
-        guard CredentialBridgeClient.perform(
+        guard ensureHelperInstalled(), CredentialBridgeClient.perform(
             "save", credentials: data, at: helperURL,
             expectedSHA256: helperSHA256, timeoutSeconds: 20
         )?.status == "ok" else { return false }

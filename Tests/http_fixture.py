@@ -2,6 +2,8 @@
 """Local synthetic server; never reads stored credentials or contacts a panel."""
 import http.server
 import json
+import os
+import tempfile
 import subprocess
 import threading
 import sys
@@ -22,6 +24,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/private/panel/api/clients/get/"):
             self.handle_write()
+        elif self.path == "/private/" and self.mode == "csrf-html":
+            self.send(200, "<html></html>")
+        elif self.path == "/private/csrf-token" and self.mode == "csrf-html":
+            self.send(200, "<html>login</html>")
         elif self.path == "/private/":
             self.send(200, '<meta name="csrf-token" content="fixture-csrf">', 'csrf=fixture; Path=/private/')
         elif self.path == "/private/panel/csrf-token":
@@ -53,11 +59,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if form != {"veid": ["123456"], "api_key": ["fixture-only"]}:
                     self.send(400, {})
                     return
+                if self.mode == "connect-redirect":
+                    self.send_response(307)
+                    self.send_header("Location", f"http://localhost:{self.server.server_port}/bwh/redirect")
+                    self.end_headers()
+                    return
                 self.send(200, {
+                    "connect-empty": {},
+                    "connect-html": "<html>login</html>",
                     "connect-valid": {"error": 0, "hostname": "fixture.test"},
                     "connect-rejected": {"error": 1, "message": "Do not echo fixture-only"},
                     "connect-malformed": {"error": "unknown", "hostname": "fixture.test"},
                 }[self.mode])
+            elif self.mode == "partial-history":
+                form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+                if form != {"veid": ["123456"], "api_key": ["key+abc&= /中文"]}:
+                    self.send(400, {})
+                elif self.path == "/bwh/getServiceInfo":
+                    self.send(200, {"error": 0, "hostname": "fixture.test", "data_counter": 12,
+                                    "plan_monthly_data": 1000, "data_next_reset": int(time.time()) + 86400})
+                elif self.path == "/bwh/getRawUsageStats":
+                    Handler.history_count += 1
+                    self.send(*{
+                        1: (200, {"error": 0, "array": [[int(time.time()), 0, 2, 3]]}),
+                        2: (503, {}),
+                        3: (200, "<html>oops</html>"),
+                        4: (200, {"error": 0, "data": [{"bad": 1}]}),
+                        5: (200, {"error": 0, "data": [{"timestamp": int(time.time())}]}),
+                        6: (200, {"error": 0, "data": [[int(time.time()), 0, "nan", "bad"]]}),
+                        7: (200, {"error": 0, "data": []}),
+                    }[Handler.history_count])
+                else:
+                    self.send(200, {"error": 0})
             elif self.mode == "bwh-auth":
                 self.send(200, {"error": 1, "message": "Invalid API credentials"})
             else:
@@ -73,13 +106,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 body = {key: values[-1] for key, values in parsed.items()}
             else:
                 body = json.loads(raw)
+            origin = f"http://127.0.0.1:{self.server.server_port}"
+            use_cache = self.mode in ("session-write", "write-error", "test-session")
             valid = (
-                self.headers.get("X-CSRF-Token") == "fixture-csrf"
+                self.headers.get("Origin") == origin
+                and self.headers.get("Referer") == origin + "/private/"
+                and self.headers.get("X-CSRF-Token") == "fixture-csrf"
                 and self.headers.get("X-Requested-With") == "XMLHttpRequest"
                 and "csrf=fixture" in self.headers.get("Cookie", "")
-                and body == {"username": "fixture", "password": "p&+= fixture", "twoFactorCode": "123456"}
+                and body == {"username": "fixture", "password": "p&+= fixture", "twoFactorCode": "" if use_cache else "123456"}
             )
             if not valid: self.send(403, "")
+            elif self.mode == "login-html": self.send(200, "<html>bad</html>")
             elif self.mode == "auth": self.send(200, {"success": False, "msg": "fixture rejected"})
             elif self.mode == "unauthorized": self.send(401, {})
             else: self.send(200, {"success": True}, 'session=authenticated; Path=/private/')
@@ -129,6 +167,12 @@ def handle_write(self):
     if not self._write_ok():
         self.send(401, {}); return
     path = self.path
+    if self.mode in ("session-write", "write-error"):
+        Handler.write_attempts.append(path)
+        if self.mode == "write-error":
+            self.send(500, {}); return
+        if Handler.write_attempts.count(path) == 1:
+            self.send(401 if "resetTraffic" in path else 403, {}); return
     if self.command == "GET" and path == "/private/panel/api/clients/get/fixture":
         self.send(200, {"success": True, "obj": {"client": RECORD, "inboundIds": [7]}}); return
     if path == "/private/panel/api/setting/defaultSettings":
@@ -168,6 +212,15 @@ try:
         ("auth", "routing-auth"),
         ("unauthorized", "routing-401"),
         ("bwh-auth", "bwh-routing"),
+        ("connect-empty", "connect-empty"),
+        ("connect-html", "connect-html"),
+        ("connect-redirect", "connect-redirect"),
+        ("partial-history", "partial-history"),
+        ("login-html", "login-html"),
+        ("csrf-html", "csrf-html"),
+        ("test-session", "test-session"),
+        ("session-write", "session-write"),
+        ("write-error", "write-error"),
         ("connect-valid", "connect-valid"),
         ("connect-rejected", "connect-rejected"),
         ("connect-malformed", "connect-malformed"),
@@ -178,13 +231,21 @@ try:
         Handler.mode = mode
         Handler.login_count = 0
         Handler.api_requests = []
-        result = subprocess.run([sys.argv[1], str(server.server_port), expected])
+        Handler.write_attempts = []
+        Handler.history_count = 0
+        with tempfile.TemporaryDirectory() as home:
+            result = subprocess.run([sys.argv[1], str(server.server_port), expected],
+                                    env=dict(os.environ, HOME=home, CFFIXED_USER_HOME=home), timeout=45)
+        if expected == "session-write":
+            assert len(Handler.write_attempts) == 4 and len(set(Handler.write_attempts)) == 2
+        elif expected == "write-error":
+            assert len(Handler.write_attempts) == 1
         if result.returncode: sys.exit(result.returncode)
         if mode.startswith("connect-"):
             assert Handler.api_requests == ["/bwh/getServiceInfo"], "login should only load service info"
             assert Handler.login_count == 0
             continue
-        expected_login_count = {"bwh-routing": 0, "writes": 5, "write-reject": 2}.get(expected, 1)
+        expected_login_count = {"partial-history": 0, "test-session": 3, "csrf-html": 0, "session-write": 3, "bwh-routing": 0, "writes": 5, "write-reject": 2}.get(expected, 1)
         assert Handler.login_count == expected_login_count, "duplicate login detected"
     print("PASS exactly one login per refresh (including concurrent callers)")
 finally: server.shutdown()
